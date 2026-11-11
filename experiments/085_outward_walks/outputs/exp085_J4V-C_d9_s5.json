@@ -1,0 +1,32 @@
+{
+ "arm": "J4V-C",
+ "depth": 9,
+ "device": "cpu",
+ "device_name": "cpu",
+ "eval_revisit_rate": 0.0,
+ "fallback_frac": 0.0,
+ "fired4": 54,
+ "first_fire_len": {
+  "4": 54
+ },
+ "git_commit": "518ae048610247b6e0be752138625d285e97fa32",
+ "goal_fired_frac": 0.05510968432316747,
+ "greedy_modal_action_frac": 0.3165762541552015,
+ "judge": "C",
+ "judge_evals": 1296.0,
+ "judge_seed": 5,
+ "judge_updates": 24000,
+ "k": 4,
+ "k_goal": 4,
+ "limit_states": null,
+ "mean_steps": 11.571428571428571,
+ "mode": "C",
+ "n": 200,
+ "no_revisit": true,
+ "optimality": 0.7777777777777778,
+ "seed": 5,
+ "solved": 49,
+ "success_rate": 0.245,
+ "torch_version": "2.13.0+cpu",
+ "wall_s": 11780.6
+}

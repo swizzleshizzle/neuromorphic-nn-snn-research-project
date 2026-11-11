@@ -1,0 +1,15 @@
+{
+ "arm": "C",
+ "device": "cpu",
+ "formula": "85_000_000 + seed * 100_003 + 16000",
+ "git_commit": "518ae048610247b6e0be752138625d285e97fa32",
+ "rebase_seed": 85316009,
+ "seed": 3,
+ "source_sha256": {
+  "jt.pt": "4171a1b0f6ba57b4a67bb799b363890eef6ef9582bfa6a404bce5dd51372f961",
+  "judge.pt": "51e544d7d7c480ddc509e0b7b241d05ee71c02507493b32debb1835f84af9733",
+  "opt.pt": "31e9f5054597ed2e0decad764c77d7f054fd1bc89819c23a30e8d0687df499ca",
+  "state.json": "710a3e98675488f7249432c781d3ea5dcf1d845fe541202086a70561a53a24fe"
+ },
+ "start_update": 16000
+}

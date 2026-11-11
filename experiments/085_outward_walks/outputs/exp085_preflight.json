@@ -1,0 +1,11 @@
+{
+ "arm": "C",
+ "deterministic": true,
+ "device": "cpu",
+ "git_commit": "518ae048610247b6e0be752138625d285e97fa32",
+ "n_updates": 100,
+ "part": "gpu",
+ "processes": 2,
+ "s_per_update": 2.6086334943771363,
+ "seed": 0
+}
