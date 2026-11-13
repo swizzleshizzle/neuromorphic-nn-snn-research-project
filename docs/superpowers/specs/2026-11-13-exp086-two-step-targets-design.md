@@ -174,7 +174,7 @@ CONFIRMED (SMALL) falls through to the next row. **The UNRESOLVED row encodes se
 (my call, per the gate-calibration rule's EXP-068 lesson): a depth-11 gain of 0.03 or more that
 the run cannot resolve must not print "DO NOT MOVE". At the measured sd the SMALL tier of Claim 1
 can almost never bind, since p < 0.025 already needs about +0.045; it is kept for symmetry with
-EXP-085. The Gate R and H reruns of the guard and claims do not change these rows. The guard gets its own row (my call, new against
+EXP-085. The guard gets its own row (my call, new against
 EXP-085) because O's depth 9 is the best the repo has, and losing it is a finding in its own right.
 The search runs on every seed whatever the probe says.
 
