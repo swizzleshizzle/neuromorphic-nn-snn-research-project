@@ -531,3 +531,208 @@ def test_search_workers_run_each_cell_in_a_spawned_process(tmp_path):
 def test_both_pools_force_spawn():
     for f in ("train.py", "evaluate.py"):
         assert 'mp_context=multiprocessing.get_context("spawn")' in (EXP / f).read_text(), f
+
+
+agg = _load("exp086_aggregate", EXP / "aggregate.py")
+S12 = list(range(12))
+OTHER = "cuda"
+
+
+def _per(v):
+    return list(v) if isinstance(v, (list, tuple)) else [v] * 12
+
+
+def _gl(overall, far):
+    bd = {str(d): {"hit": 0.6, "chance": 0.2, "n": 50} for d in (7, 8)}
+    bd.update({str(d): {"hit": far, "chance": 0.0, "n": 50} for d in (9, 10, 11)})
+    return {"margin": overall, "by_distance": bd, "hit": 0.5, "chance": 0.2, "n": 250}
+
+
+def _w(path, obj):
+    path.write_text(json.dumps(obj))
+
+
+def _search_rec(arm, d, s, rate, commit="abc"):
+    return {"arm": f"J4V-{arm}", "judge": arm, "depth": d, "seed": s, "judge_seed": s,
+            "k": 4, "k_goal": 4, "mode": "C", "no_revisit": True, "judge_updates": 24000,
+            "device": "cpu", "limit_states": None, "n": 200, "solved": round(rate * 200),
+            "success_rate": rate, "optimality": 0.8, "mean_steps": 11.0,
+            "goal_fired_frac": 0.5, "first_fire_len": {"4": 1}, "wall_s": 300.0,
+            "git_commit": commit}
+
+
+def _train_rec(arm, u, s, overall, far, commit, **extra):
+    return {"arm": arm, "seed": s, "n_updates": u, "device": "cpu", "gate_l": _gl(overall, far),
+            "git_commit": commit, "loss_last": 0.2, "encoder_drift": 1.0, "s_per_update": 0.1,
+            "wall_s": 400.0, "n_probe": 550, **extra}
+
+
+def _agg_world(tmp, *, d11=(0.20, 0.20), d9=(0.65, 0.65), far=(0.15, 0.15), overall=0.37,
+               gate_c=True, r_train=True, r_same=True, h_a_same=True, h_b=("ok", True)):
+    """D's records in out, EXP-085's O (and C search) records in e85, X16k's in e82.
+    Pairs are (D, O)."""
+    out, e85, e82 = tmp / "out", tmp / "e85", tmp / "e82"
+    for p in (out, e85, e82):
+        p.mkdir()
+    for s in S12:
+        _w(out / cells.gatec_name(s), {"pass": gate_c or s != 5, "git_commit": "abc"})
+        _w(e82 / f"exp082_X16k_u16000_s{s}.json", {"gate_l": _gl(0.3689, 0.14)})
+        for d in cells.DEPTHS:
+            _w(e82 / f"exp082_J4V-X16k_d{d}_s{s}.json", {"success_rate": 0.2 if d == 11 else 0.6})
+            _w(e85 / c85.search_name("C", d, s), _search_rec("C", d, s, 0.2, "518"))
+        for u in cells.RECORD_LEGS:
+            _w(out / cells.record_name(u, s),
+               _train_rec("D", u, s, _per(overall)[s], _per(far[0])[s], "abc",
+                          max_len_schedule=cells.SCHEDULE_LABEL, target_depth=2, batch=222))
+            _w(e85 / c85.record_name("O", u, s),
+               _train_rec("O", u, s, 0.37, _per(far[1])[s], "518",
+                          max_len_schedule=c85.schedule_label("O")))
+        for d, rates in ((11, d11), (9, d9)):
+            _w(out / cells.search_name("D", d, s), _search_rec("D", d, s, _per(rates[0])[s]))
+            _w(e85 / c85.search_name("O", d, s), _search_rec("O", d, s, _per(rates[1])[s], "518"))
+    for d, s in gateh.search_picks():
+        r = json.loads((out / cells.search_name("D", d, s)).read_text())
+        if not h_a_same:
+            r["solved"] += 1
+        _w(out / cells.h_search_name(d, s), {**r, "wall_s": 1.0})
+    status, equal = h_b
+    for s in gateh.train_picks():
+        _w(out / cells.h_train_name(s),
+           {"arm": "D", "seed": s, "device": "cpu", "git_commit": "abc",
+            "available": status == "ok", **({"equal": equal} if status == "ok" else {})})
+    for s in gater.train_picks():
+        _w(out / cells.r_train_name(s), {"arm": "O", "seed": s, "device": "cpu",
+                                         "equal": r_train, "git_commit": "abc"})
+    for d, s in gater.search_picks():
+        r = json.loads((e85 / c85.search_name("O", d, s)).read_text())
+        if not r_same:
+            r["solved"] += 1
+        _w(out / cells.r_search_name(d, s), {**r, "wall_s": 2.0, "git_commit": "abc"})
+    _w(out / cells.PREFLIGHT_NAME, {"deterministic": status == "ok", "ratio": 0.9,
+                                    "s_per_update_d": 1.8, "s_per_update_o": 2.0,
+                                    "launch_ok": True, "device": "cpu", "git_commit": "abc"})
+    return out, e85, e82
+
+
+def _verdict(tmp, **kw):
+    out, e85, e82 = _agg_world(tmp, **kw)
+    return agg.run_all(out, e85_out=e85, e82_root=e82)
+
+
+def test_verdict_has_a_line_for_every_row_of_spec_section_8():
+    """Catches a missing row, rows out of the spec's order, or the unresolved band left in the
+    prose (the gate-calibration rule's EXP-068 lesson)."""
+    v = agg.verdict
+    C, R, S = "CONFIRMED", "REFUTED", "CONFIRMED (SMALL)"
+    assert v(False, True, True, True, C, 0.0, 0.1, C, False) == "VOID"
+    assert v(True, False, True, True, C, 0.0, 0.1, C, False) == "VOID (CONTROL NOT REPRODUCED)"
+    assert v(True, True, False, True, C, 0.0, 0.1, C, False) == "VOID (NOT REPRODUCIBLE)"
+    assert v(True, True, True, False, C, 0.0, 0.1, C, False) == "UNRESOLVED (ARM UNTRAINED)"
+    assert (v(True, True, True, True, C, 0.0, 0.1, R, True)
+            == "TWO-MOVE TARGETS PAY AT DEPTH 11, COST DEPTH 9")
+    assert v(True, True, True, True, C, 0.0, 0.1, R, False) == "TWO-MOVE TARGETS PAY AT DEPTH 11"
+    assert (v(True, True, True, True, R, 0.06, 0.035, C, True)
+            == "UNRESOLVED (GAIN BELOW RESOLUTION)")
+    assert v(True, True, True, True, R, 0.06, 0.01, C, True) == "TWO-MOVE TARGETS COST DEPTH 9"
+    assert (v(True, True, True, True, S, 0.01, 0.02, C, False)
+            == "ORDERING IMPROVES FAR OUT, SEARCH DOES NOT PAY")
+    assert (v(True, True, True, True, R, 0.3, 0.01, S, False)
+            == "TWO-MOVE TARGETS DO NOT MOVE DEPTH 11")
+
+
+def test_bars_are_the_spec_values():
+    assert agg.C1_MIN == 0.03 and agg.CLAIM_ALPHA == 0.025 and agg.GUARD_DROP == -0.05
+    assert agg.GATE_T_THRESHOLD == 0.1356358024691358
+
+
+def test_claim_1_is_d_minus_o_at_depth_11(tmp_path):
+    """Catches Claim 1 read at depth 9, against EXP-085's C, or the arms the wrong way round."""
+    assert _verdict(tmp_path, d11=(0.25, 0.20))["verdict"] == "TWO-MOVE TARGETS PAY AT DEPTH 11"
+
+
+def test_claim_1_reversed_does_not_confirm(tmp_path):
+    r = _verdict(tmp_path, d11=(0.20, 0.25))
+    assert r["verdict"] == "TWO-MOVE TARGETS DO NOT MOVE DEPTH 11"
+
+
+def test_a_gain_of_003_that_does_not_resolve_is_unresolved_not_do_not_move(tmp_path):
+    """The band spec section 7 names must come out of the aggregator as its own verdict."""
+    big = [0.20 + x for x in (0.30, -0.15) * 6]  # mean +0.075 over O, signs mixed
+    r = _verdict(tmp_path, d11=(big, 0.20))
+    assert r["verdict"] == "UNRESOLVED (GAIN BELOW RESOLUTION)", r["lines"]
+    small = [0.20 + x for x in (0.30, -0.26) * 6]  # mean +0.02
+    (tmp_path / "b").mkdir()
+    r = _verdict(tmp_path / "b", d11=(small, 0.20))
+    assert r["verdict"] == "TWO-MOVE TARGETS DO NOT MOVE DEPTH 11", r["lines"]
+
+
+def test_the_guard_alone_gives_its_own_row(tmp_path):
+    r = _verdict(tmp_path, d9=(0.57, 0.65))
+    assert r["verdict"] == "TWO-MOVE TARGETS COST DEPTH 9"
+
+
+def test_claim_2_is_d_minus_o_far_band(tmp_path):
+    r = _verdict(tmp_path, far=(0.22, 0.15))
+    assert r["verdict"] == "ORDERING IMPROVES FAR OUT, SEARCH DOES NOT PAY"
+
+
+def test_untrained_d_is_unresolved(tmp_path):
+    r = _verdict(tmp_path, d11=(0.25, 0.20), overall=0.05)
+    assert r["verdict"] == "UNRESOLVED (ARM UNTRAINED)"
+
+
+def test_a_failed_gate_c_is_void(tmp_path):
+    assert _verdict(tmp_path, gate_c=False)["verdict"] == "VOID"
+
+
+@pytest.mark.parametrize("kw", [{"r_train": False}, {"r_same": False}])
+def test_a_gate_r_mismatch_voids_as_control_not_reproduced(tmp_path, kw):
+    r = _verdict(tmp_path, d11=(0.25, 0.20), **kw)
+    assert r["verdict"] == "VOID (CONTROL NOT REPRODUCED)"
+
+
+@pytest.mark.parametrize("kw", [{"h_a_same": False}, {"h_b": ("ok", False)}])
+def test_a_gate_h_mismatch_is_void_not_reproducible(tmp_path, kw):
+    r = _verdict(tmp_path, d11=(0.25, 0.20), **kw)
+    assert r["verdict"] == "VOID (NOT REPRODUCIBLE)"
+
+
+def test_gate_h_b_unavailable_is_said_not_passed(tmp_path):
+    r = _verdict(tmp_path, d11=(0.25, 0.20), h_b=("unavailable", None))
+    assert r["verdict"] == "TWO-MOVE TARGETS PAY AT DEPTH 11"
+    line = next(x for x in r["lines"] if x.startswith("GATE H"))
+    assert "(b) unavailable" in line
+
+
+@pytest.mark.parametrize("field,value", [("target_depth", 1), ("batch", 1000), ("device", OTHER),
+                                         ("n_updates", 20000), ("arm", "O")])
+def test_a_d_record_with_the_wrong_target_depth_or_batch_is_refused(tmp_path, field, value):
+    out, e85, e82 = _agg_world(tmp_path)
+    p = out / cells.record_name(24000, 4)
+    r = json.loads(p.read_text())
+    r[field] = value
+    p.write_text(json.dumps(r))
+    with pytest.raises(SystemExit, match=field):
+        agg.run_all(out, e85_out=e85, e82_root=e82)
+
+
+def test_an_o_record_that_is_not_exp085s_arm_o_is_refused(tmp_path):
+    out, e85, e82 = _agg_world(tmp_path)
+    p = e85 / c85.record_name("O", 24000, 4)
+    r = json.loads(p.read_text())
+    r["max_len_schedule"] = "14"
+    p.write_text(json.dumps(r))
+    with pytest.raises(SystemExit, match="max_len_schedule"):
+        agg.run_all(out, e85_out=e85, e82_root=e82)
+
+
+def test_every_exp086_record_must_come_from_one_checkout(tmp_path):
+    """Catches mixed EXP-086 checkouts; EXP-085's records keep their own commit."""
+    _verdict(tmp_path)
+    out, e85, e82 = tmp_path / "out", tmp_path / "e85", tmp_path / "e82"
+    p = out / cells.r_train_name(gater.train_picks()[0])
+    r = json.loads(p.read_text())
+    r["git_commit"] = "def"
+    p.write_text(json.dumps(r))
+    with pytest.raises(SystemExit, match="checkout"):
+        agg.run_all(out, e85_out=e85, e82_root=e82)
