@@ -265,3 +265,269 @@ def test_train_workers_run_each_seed_in_a_spawned_process(tmp_path):
     assert "12 seeds, 2 workers" in r.stdout
     assert r.returncode != 0 and "no passing Gate C" in r.stderr, r.stderr[-2000:]
     assert "Pickl" not in r.stderr
+
+
+evaluate = _load("exp086_evaluate", EXP / "evaluate.py")
+gater = _load("exp086_gater", EXP / "gater.py")
+gateh = _load("exp086_gateh", EXP / "gateh.py")
+preflight = _load("exp086_preflight", EXP / "preflight.py")
+evaluate85 = _load("exp085_evaluate", REPO / "experiments" / "085_outward_walks" / "evaluate.py")
+
+
+def _fake_search(mod, monkeypatch, seen):
+    monkeypatch.setattr(mod.e75, "load_judge",
+                        lambda arm, seed, root, required_updates, device: seen.update(
+                            arm=arm, seed=seed, root=root, req=required_updates, dev=device) or "J")
+    monkeypatch.setattr(mod.e75, "JudgeCritic", lambda j: ("critic", j))
+    monkeypatch.setattr(mod.e75, "load_cell",
+                        lambda d, s: ("agent", "head", ["s1", "s2", "s3"], 77))
+
+    def fake_eval(agent, head, states, **k):
+        seen.update(states=states, **k)
+        return {"solved": 1, "n": len(states), "success_rate": 0.5, "first_fire_len": {"4": 1}}
+    monkeypatch.setattr(mod, "evaluate_lookahead", fake_eval)
+
+
+def test_search_cell_is_exp085s_j4v(tmp_path, monkeypatch):
+    """Catches the cell drifting from EXP-085's J4V (mode, k, goal check, no-revisit, EXP-075's
+    held-out states and streams), or D's judge loaded from the wrong folder or update."""
+    seen = {}
+    _fake_search(evaluate, monkeypatch, seen)
+    ck = cells.ckpt_dir(3, tmp_path)
+    ck.mkdir(parents=True)
+    (ck / "state.json").write_text(json.dumps({"update": 24000}))
+    rec = evaluate.run_cell("D", 11, 3, "cpu", tmp_path)
+    assert seen["arm"] == "X" and seen["root"] == cells.arm_root(tmp_path)
+    assert seen["req"] == 24000 and seen["dev"] == "cpu" and seen["states"] == ["s1", "s2", "s3"]
+    assert (seen["depth"], seen["mode"], seen["k"], seen["k_goal"]) == (11, "C", 4, 4)
+    assert seen["no_revisit"] is True and seen["rng_seed"] == seen["imag_seed"] == 77
+    assert rec["arm"] == "J4V-D" and rec["judge"] == "D" and rec["judge_updates"] == 24000
+    assert (tmp_path / cells.search_name("D", 11, 3)).exists()
+
+
+def test_o_replay_record_has_exp085s_field_set(tmp_path, monkeypatch):
+    """REVIEW FOCUS 3. Catches Gate R's O search replay writing a record EXP-085's never had (or
+    lacking one it had): every field but wall time and commit must match, or Gate R voids."""
+    seen = {}
+    _fake_search(evaluate, monkeypatch, seen)
+    _fake_search(evaluate85, monkeypatch, seen)
+    root = c85.arm_root("O", tmp_path / "e85")
+    ck = c85.ckpt_dir("O", 3, tmp_path / "e85")
+    ck.mkdir(parents=True)
+    (ck / "state.json").write_text(json.dumps({"update": 24000}))
+    old = evaluate85.run_cell("O", 9, 3, "cpu", tmp_path / "e85")
+    new = evaluate.run_cell("O", 9, 3, "cpu", tmp_path, root=root, name="r.json")
+    assert seen["root"] == root
+    assert set(old) == set(new) and gater.same(old, new)
+
+
+def test_search_refuses_an_unregistered_depth_or_arm(tmp_path):
+    with pytest.raises(SystemExit, match="registered depths"):
+        evaluate.run_cell("D", 10, 3, "cpu", tmp_path)
+    with pytest.raises(SystemExit, match="unknown arm"):
+        evaluate.run_cell("C", 9, 3, "cpu", tmp_path)
+
+
+def test_search_pending_runs_depth_11_first_and_skips_finished(tmp_path):
+    (tmp_path / cells.search_name("D", 11, 0)).write_text("{}")
+    got = evaluate.pending(tmp_path)
+    assert got[0] == (11, 1) and len(got) == 23
+    assert all(d == 11 for d, _ in got[:11]) and all(d == 9 for d, _ in got[11:])
+
+
+def test_picks_are_fixed_and_distinct():
+    """Catches picks that change between the run and the aggregator."""
+    a = gateh.search_picks()
+    assert a == gateh.search_picks() and len(set(a)) == 4
+    assert sorted(d for d, _ in a) == [9, 9, 11, 11]
+    t = gateh.train_picks()
+    assert t == gateh.train_picks() and len(set(t)) == 2
+    r = gater.search_picks()
+    assert r == gater.search_picks() and sorted(d for d, _ in r) == [9, 11]
+    assert len({s for _, s in r}) == 2
+    rt = gater.train_picks()
+    assert rt == gater.train_picks() and len(set(rt)) == 2
+
+
+def test_same_compares_everything_but_wall_and_commit():
+    r = {"solved": 5, "first_fire_len": {"4": 2}, "wall_s": 1.0, "git_commit": "a", "n": 200}
+    assert gater.same(r, {**r, "wall_s": 9.0, "git_commit": "b"})
+    assert not gater.same(r, {**r, "solved": 6})
+    assert not gater.same(r, {**r, "first_fire_len": {"4": 3}})
+
+
+class _J:
+    def __init__(self, sd):
+        self._sd = sd
+
+    def state_dict(self):
+        return self._sd
+
+
+def _o_snapshots(e85):
+    for s in gater.train_picks():
+        snap = c85.snap_dir("O", s, e85)
+        snap.mkdir(parents=True)
+        for f in ("judge.pt", "jt.pt", "opt.pt", "state.json"):
+            (snap / f).write_text("{}")
+        torch.save({"w": torch.tensor([1.0])}, c85.ckpt_dir("O", s, e85) / "judge.pt")
+
+
+def test_gate_r_train_replays_o_with_depth_1_batch_1000(tmp_path, monkeypatch):
+    """Catches Gate R replaying O with D's target or batch, from the wrong snapshot, or in
+    place (EXP-085's snapshot must be untouched)."""
+    e85 = tmp_path / "e85"
+    _o_snapshots(e85)
+    before = _tree(e85)
+    seen = []
+    monkeypatch.setattr(gater.gatec, "sets", lambda seed: (set(), [], None))
+
+    def fake(ck, seed, dev, n, **k):
+        seen.append((seed, n, k["target_depth"], k["batch"]))
+        assert Path(ck).parts[-1] == "replay" and (Path(ck) / "state.json").exists()
+        (Path(ck) / "state.json").write_text("changed")
+        return _J({"w": torch.tensor([1.0])}), {}
+    monkeypatch.setattr(gater.train, "train_to", fake)
+    gater.run_train("cpu", tmp_path / "out", e85_out=e85)
+    assert seen == [(s, cells.END, 1, 1000) for s in gater.train_picks()]
+    assert _tree(e85) == before
+
+
+@pytest.mark.parametrize("v,want", [(1.0, True), (1.5, False)])
+def test_gate_r_train_compares_tensor_by_tensor(tmp_path, monkeypatch, v, want):
+    e85 = tmp_path / "e85"
+    _o_snapshots(e85)
+    monkeypatch.setattr(gater.gatec, "sets", lambda seed: (set(), [], None))
+    monkeypatch.setattr(gater.train, "train_to",
+                        lambda ck, seed, dev, n, **k: (_J({"w": torch.tensor([v])}), {}))
+    gater.run_train("cpu", tmp_path / "out", e85_out=e85)
+    for s in gater.train_picks():
+        r = json.loads((tmp_path / "out" / cells.r_train_name(s)).read_text())
+        assert r["equal"] is want and r["arm"] == "O" and r["seed"] == s
+
+
+def test_gate_r_search_replays_os_tracked_cells_into_its_own_records(tmp_path, monkeypatch):
+    e85 = tmp_path / "e85"
+    e85.mkdir()
+    for d, s in gater.search_picks():
+        (e85 / c85.search_name("O", d, s)).write_text("{}")
+    calls = []
+    monkeypatch.setattr(gater.evaluate, "run_cell",
+                        lambda arm, d, s, dev, out, root, name: calls.append(
+                            (arm, d, s, root, name)) or {})
+    gater.run_search("cpu", tmp_path / "out", e85_out=e85)
+    assert calls == [("O", d, s, c85.arm_root("O", e85), cells.r_search_name(d, s))
+                     for d, s in gater.search_picks()]
+
+
+def test_gate_h_a_replays_d_into_its_own_records(tmp_path, monkeypatch):
+    calls = []
+    for d, s in gateh.search_picks():
+        (tmp_path / cells.search_name("D", d, s)).write_text("{}")
+    monkeypatch.setattr(gateh.evaluate, "run_cell",
+                        lambda arm, d, s, dev, out, name: calls.append((arm, d, s, name)) or {})
+    gateh.run_a("cpu", tmp_path)
+    assert calls == [("D", d, s, cells.h_search_name(d, s)) for d, s in gateh.search_picks()]
+
+
+def test_gate_h_b_is_unavailable_when_preflight_says_not_deterministic(tmp_path, monkeypatch):
+    (tmp_path / cells.PREFLIGHT_NAME).write_text(json.dumps({"deterministic": False}))
+    monkeypatch.setattr(gateh.train, "train_to", lambda *a, **k: pytest.fail("replayed"))
+    gateh.run_b("cpu", tmp_path)
+    for s in gateh.train_picks():
+        r = json.loads((tmp_path / cells.h_train_name(s)).read_text())
+        assert r["available"] is False and "equal" not in r
+
+
+@pytest.mark.parametrize("v,want", [(1.0, True), (1.5, False)])
+def test_gate_h_b_replays_d_with_depth_2_batch_222(tmp_path, monkeypatch, v, want):
+    (tmp_path / cells.PREFLIGHT_NAME).write_text(json.dumps({"deterministic": True}))
+    monkeypatch.setattr(gateh.gatec, "sets", lambda seed: (set(), [], None))
+    for s in gateh.train_picks():
+        snap = cells.snap_dir(s, tmp_path)
+        snap.mkdir(parents=True)
+        for f in ("judge.pt", "jt.pt", "opt.pt", "state.json"):
+            (snap / f).write_text("{}")
+        torch.save({"w": torch.tensor([1.0])}, cells.ckpt_dir(s, tmp_path) / "judge.pt")
+    seen = []
+    monkeypatch.setattr(gateh.train, "train_to",
+                        lambda ck, seed, dev, n, **k: (seen.append((k["target_depth"], k["batch"])),
+                                                       (_J({"w": torch.tensor([v])}), {}))[1])
+    gateh.run_b("cpu", tmp_path)
+    assert seen == [(2, 222)] * 2
+    for s in gateh.train_picks():
+        r = json.loads((tmp_path / cells.h_train_name(s)).read_text())
+        assert r["available"] is True and r["equal"] is want
+
+
+def _sd(v):
+    return {"w": torch.tensor([1.0, v])}
+
+
+@pytest.mark.parametrize("b,wd,wo,det,ok", [(2.0, 1.0, 1.0, True, True),
+                                            (2.5, 1.0, 1.0, False, True),
+                                            (2.0, 1.6, 1.0, True, False),
+                                            (2.0, 1.5, 1.0, True, True)])
+def test_preflight_reports_determinism_ratio_and_guard(world, b, wd, wo, det, ok):
+    """Catches a determinism check that compares a run with itself, a cost guard on the wrong
+    side of 1.5x, or a guard that times the wrong arm."""
+    runs = iter([(_sd(2.0), wd * preflight.N_PREFLIGHT), (_sd(b), wd * preflight.N_PREFLIGHT),
+                 (_sd(9.0), wo * preflight.N_PREFLIGHT)])
+    whiches = []
+    rec = preflight.run("cpu", world[2], seed=SEED, e85_out=world[1],
+                        train_fn=lambda ck, seed, dev, which: (whiches.append(which),
+                                                               next(runs))[1])
+    assert whiches == ["D", "D", "O"]
+    assert rec["deterministic"] is det and rec["launch_ok"] is ok
+    assert rec["ratio"] == pytest.approx(wd / wo)
+    assert rec["s_per_update_d"] == pytest.approx(wd) and rec["s_per_update_o"] == pytest.approx(wo)
+    assert json.loads((world[2] / cells.PREFLIGHT_NAME).read_text())["launch_ok"] is ok
+
+
+def test_preflight_trains_each_run_in_its_own_process(world, monkeypatch):
+    """Gate H (b) compares two processes, so the pre-flight must too."""
+    calls = []
+
+    def fake_run(cmd, **k):
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 0, "abc\n", "")
+        calls.append(cmd)
+        ck = Path(cmd[cmd.index("--ck") + 1])
+        torch.save({"w": torch.tensor([1.0])}, ck / "judge.pt")
+        (ck / preflight.WALL_NAME).write_text(json.dumps({"wall_s": 10.0}))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(preflight.subprocess, "run", fake_run)
+    rec = preflight.run("cpu", world[2], seed=SEED, e85_out=world[1])
+    assert [c[c.index("--which") + 1] for c in calls] == ["D", "D", "O"]
+    assert len({c[c.index("--ck") + 1] for c in calls}) == 3
+    assert all(c[c.index("--part") + 1] == "train-once" for c in calls)
+    assert rec["deterministic"] is True and rec["processes"] == 2
+
+
+def test_preflight_train_once_uses_each_arms_target_and_batch(world, monkeypatch, tmp_path):
+    """Catches the cost guard timing O with D's target or batch, or D with O's."""
+    monkeypatch.setattr(preflight.cells, "START", START)
+    monkeypatch.setattr(preflight.gatec, "sets", lambda seed: (set(), _probe(), None))
+    seen = []
+    monkeypatch.setattr(preflight.train, "train_to",
+                        lambda ck, seed, dev, n, **k: (seen.append((n, k["target_depth"],
+                                                                    k["batch"])), (None,
+                                                                    {"wall_s": 1.0}))[1])
+    for w in ("D", "O"):
+        ck = tmp_path / w
+        ck.mkdir()
+        preflight.train_once(ck, SEED, "cpu", w)
+    n = START + preflight.N_PREFLIGHT
+    assert seen == [(n, 2, 222), (n, 1, 1000)]
+
+
+def test_search_workers_run_each_cell_in_a_spawned_process(tmp_path):
+    r = _driver(tmp_path, "evaluate.py", "--workers", "2")
+    assert "24 cells, 2 workers" in r.stdout
+    assert r.returncode != 0 and "Pickl" not in r.stderr, r.stderr[-2000:]
+    assert str(tmp_path / "arm_D") in r.stderr, r.stderr[-2000:]
+
+
+def test_both_pools_force_spawn():
+    for f in ("train.py", "evaluate.py"):
+        assert 'mp_context=multiprocessing.get_context("spawn")' in (EXP / f).read_text(), f
