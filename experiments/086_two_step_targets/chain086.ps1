@@ -44,14 +44,29 @@ foreach ($s in $order) {
             if (-not $where -or -not $where.StartsWith($src, [System.StringComparison]::OrdinalIgnoreCase)) { Say "STOP: neuromorphic resolved to $where, expected under $src"; exit 1 }
             $have = & $py -c "import sys; from pathlib import Path; o = Path(r'$e85'); ok = all((o / 'start' / f'judge_X_s{s}' / 'state.json').exists() and (o / 'arm_O' / f'judge_X_s{s}' / 'snap_u23751' / 'state.json').exists() and (o / 'arm_O' / f'judge_X_s{s}' / 'judge.pt').exists() and (o / f'exp085_rebase_O_s{s}.json').exists() for s in range(12)); sys.stdout.write(str(ok))"
             if ($have -ne "True") { Say "STOP: EXP-085 start folders, arm O snapshots or records missing in this checkout"; exit 1 }
+            # Gate R (search) compares torch_version with EXP-085's records, so a changed torch would void it after the whole run.
+            $tv = & $py -c "import json, sys, torch; from pathlib import Path; r = json.loads((Path(r'$e85') / 'exp085_J4V-O_d9_s0.json').read_text()); sys.stdout.write(str(torch.__version__ == r['torch_version']) + ' ' + torch.__version__ + ' ' + r['torch_version'])"
+            if (("$tv" -split " ")[0] -ne "True") { Say "STOP: torch differs from EXP-085's ($tv); Gate R (search) would void"; exit 1 }
             $t = & $py -m pytest tests/experiments/test_exp086.py tests/training/test_value_iteration.py -q -m "not slow" 2>&1 | Out-String
             $code = $LASTEXITCODE
             Add-Content -Path (Join-Path $repo "$exp\stage_check.log") -Value $t
             Say ("check pytest exit " + $code + ": " + ($t.Trim() -split '\r?\n')[-1])
             if ($code -ne 0) { Say "STOP: tests failed on the laptop"; exit 1 }
         }
-        "gatec" { Stage "gatec" "gatec.py" @("--out-dir", $out) }
-        "gater" { Stage "gater" "gater.py" @("--part", "train", "--device", "cpu") }
+        "gatec" {
+            # A voiding Gate C is a deliberate STOP, so the watcher pushes it instead of relaunching.
+            Say "stage gatec"
+            & $py -u (Join-Path $exp "gatec.py") "--out-dir" $out *>&1 | Tee-Object -FilePath (Join-Path $repo "$exp\stage_gatec.log") -Append | Out-Null
+            $code = $LASTEXITCODE
+            Say "stage gatec exit $code"
+            if ($code -ne 0) { Say "STOP: Gate C failed (exit $code), the experiment is VOID; see stage_gatec.log"; exit 1 }
+        }
+        "gater" {
+            Stage "gater" "gater.py" @("--part", "train", "--device", "cpu")
+            $eq = & $py -c "import json, sys; from pathlib import Path; rs = [json.loads(p.read_text()) for p in sorted(Path(r'$out').glob('exp086_R_O_s*.json'))]; sys.stdout.write(str(len(rs) == 2 and all(r.get('equal') is True for r in rs)))"
+            Say ("gate R (train) equal " + $eq)
+            if ($eq -ne "True") { Say "STOP: Gate R (train) failed, control not reproduced; the experiment would be VOID"; exit 1 }
+        }
         "preflight" {
             Stage "preflight" "preflight.py" @("--device", "cpu")
             $ok = & $py -c "import json, sys; from pathlib import Path; r = json.loads((Path(r'$out') / 'exp086_preflight.json').read_text()); sys.stdout.write(str(r['launch_ok']) + ' ' + format(r['ratio'], '.2f'))"

@@ -751,8 +751,9 @@ def test_chain_has_every_stage_in_spec_order():
         "check", "gatec", "gater", "preflight", "train", "search", "gateha", "gatehb",
         "aggregate"]
     stages = re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text)
+    # Gate C runs inline, not through Stage, so its failure is a deliberate STOP (final review).
     assert [(s, f) for s, f, _ in stages] == [
-        ("gatec", "gatec.py"), ("gater", "gater.py"), ("preflight", "preflight.py"),
+        ("gater", "gater.py"), ("preflight", "preflight.py"),
         ("train", "train.py"), ("search", "evaluate.py"), ("gateha", "gateh.py"),
         ("gaters", "gater.py"), ("gatehb", "gateh.py")]
     assert '"gater" "gater.py" @("--part", "train"' in text
@@ -854,7 +855,7 @@ def test_the_cost_guard_is_a_deliberate_stop(tmp_path):
     (it would then train past a budget Michael never agreed to)."""
     text = (EXP / "chain086.ps1").read_text()
     assert "launch_ok" in text and 'Say ("STOP: cost guard' in text
-    assert "STOP: stage preflight failed" not in text
+    assert not any(re.search(r"STOP: stage .* failed", x) for x in _deliberate_stops(text))
     status = f"False|py 0|ch 0|T 0|S 0|H 2|{BOOT}|2026-12-03 01:30:00 STOP: cost guard, D is 1.80x O per update, over 1.5x; ask Michael"
     code, calls, crashes = _watch(tmp_path, status, rounds=2)
     assert code == 3 and calls == ["push EXP-086: chain stopped"] and crashes == "0"
@@ -865,3 +866,45 @@ def test_watcher_polls_the_laptop_exp086_checkout(tmp_path):
     _watch(tmp_path, f"False|py 4|ch 1|T 0|S 0|H 0|{BOOT}|stage train", rounds=1)
     sent = (tmp_path / "ssh.log").read_text()
     assert "experiments\\086_two_step_targets\\status086.ps1" in sent
+
+
+def _deliberate_stops(text):
+    """The chain's STOP messages other than the Stage helper's own crash line."""
+    return [m for m in re.findall(r'Say \(?"(STOP: [^"]*)"', text) if "$name" not in m]
+
+
+def test_a_failed_gate_r_train_stops_the_chain_before_training():
+    """Final review I1. Catches a Gate R (train) mismatch that lets the chain train for three
+    days and void at the end: right after the gater stage the chain reads both R records and
+    stops deliberately (the watcher pushes and does not relaunch) unless both are equal."""
+    text = (EXP / "chain086.ps1").read_text()
+    block = text[text.index('"gater" {'):text.index('"preflight" {')]
+    assert "exp086_R_O_s" in block and "equal" in block
+    assert 'Say "STOP: Gate R (train) failed' in block and "exit 1" in block
+    for name in [cells.r_train_name(s) for s in gater.train_picks()]:
+        assert name.split("_s")[0] + "_s" in block
+
+
+def test_a_failed_gate_c_is_a_deliberate_stop_not_a_crash():
+    """Final review M2 (re-graded Important). Catches a voiding Gate C the watcher relaunches
+    twice and then reports as a third crash."""
+    text = (EXP / "chain086.ps1").read_text()
+    block = text[text.index('"gatec" {'):text.index('"gater" {')]
+    assert 'Stage "gatec"' not in block
+    assert 'Say "STOP: Gate C failed' in block and "gatec.py" in block
+
+
+def test_check_requires_exp085s_torch_version():
+    """Final review M6 (re-graded Important). Gate R (search) compares torch_version, so a
+    laptop whose torch changed since EXP-085 would void after the whole run; the check stage
+    stops first."""
+    text = (EXP / "chain086.ps1").read_text()
+    block = text[text.index('"check" {'):text.index('"gatec" {')]
+    assert "torch_version" in block and "exp085_J4V-O_d9_s0.json" in block
+    assert 'Say "STOP: torch' in block
+
+
+def test_every_deliberate_stop_reads_as_one_to_the_watcher():
+    stops = _deliberate_stops((EXP / "chain086.ps1").read_text())
+    assert len(stops) >= 6
+    assert not any(re.search(r"STOP: stage .* failed", s) for s in stops)
