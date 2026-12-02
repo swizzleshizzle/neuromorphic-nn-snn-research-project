@@ -225,3 +225,108 @@ def test_int_max_len_matches_a_constant_schedule(tmp_path):
     _sched_train(tmp_path / "a", 3, 4)
     _sched_train(tmp_path / "b", 3, lambda u: 4)
     assert (tmp_path / "a" / "judge.pt").read_bytes() == (tmp_path / "b" / "judge.pt").read_bytes()
+
+
+# EXP-086: two-move targets.
+
+def _brute2(s, values, n=N_ACTIONS):
+    """Spec section 2 by hand: min over a of 1 if c_a is solved, else 1 + min over b != inv(a)
+    of (1 if c_ab is solved else 1 + V(c_ab))."""
+    if is_solved(s):
+        return 0.0
+    best = float("inf")
+    for a in range(n):
+        c = apply_move(s, a)
+        if is_solved(c):
+            best = min(best, 1.0)
+            continue
+        inner = min(1.0 if is_solved(g) else 1.0 + values.get(g, 5.0)
+                    for b in range(n) if b != inverse_action(a) for g in [apply_move(c, b)])
+        best = min(best, 1.0 + inner)
+    return best
+
+
+def test_two_move_target_matches_brute_force_on_random_states():
+    """Catches any slip in the min and plus structure against a hand-written reference."""
+    states = vi.random_walk_states(20, 8, random.Random(5), N_ACTIONS, exclude=set())
+    grand = {apply_move(apply_move(s, a), b) for s in states for a in range(N_ACTIONS)
+             for b in range(N_ACTIONS)}
+    vals = {g: float(i % 7) for i, g in enumerate(sorted(grand))}
+    y = vi.two_move_targets(states, _ConstJudge(vals), N_ACTIONS, torch.Generator())
+    assert y.tolist() == pytest.approx([_brute2(s, vals) for s in states])
+
+
+def test_two_move_target_is_0_1_2_near_solved():
+    """Catches a solved state, a solved child or a solved grandchild not short-circuiting."""
+    s1 = apply_move(SOLVED, 2)
+    s2 = apply_move(apply_move(SOLVED, 0), 2)
+    y = vi.two_move_targets([SOLVED, s1, s2], _ConstJudge({}), N_ACTIONS, torch.Generator())
+    assert y.tolist() == [0.0, 1.0, 2.0]
+
+
+def test_two_move_target_finds_a_best_grandchild_behind_a_worse_child():
+    """Catches a greedy target that takes the best child first and then its best child, and a
+    target that reads children at all: c_good's low value must change nothing."""
+    s = apply_move(apply_move(apply_move(SOLVED, 0), 2), 4)
+    c_good, c_bad = apply_move(s, 0), apply_move(s, 2)
+    g = apply_move(c_bad, 4)
+    vals = {c_good: 0.5, g: 1.0}
+    y = vi.two_move_targets([s], _ConstJudge(vals), N_ACTIONS, torch.Generator())
+    assert y.item() == pytest.approx(3.0) == _brute2(s, vals)
+
+
+def test_two_move_target_never_reads_children_or_backtracks():
+    """Catches a target that also takes 1 + V(child), or that evaluates the backtrack to s.
+    Each state's 27 evaluated states are its distinct non-backtracking grandchildren."""
+    seen = []
+
+    class Spy(_ConstJudge):
+        def forward(self, states, generator):
+            seen.append(list(states))
+            return super().forward(states, generator)
+
+    states = vi.random_walk_states(3, 9, random.Random(7), N_ACTIONS, exclude=set())
+    vi.two_move_targets(states, Spy({}), N_ACTIONS, torch.Generator(), draws=2)
+    assert [len(x) for x in seen] == [27 * 3, 27 * 3]
+    for i, s in enumerate(states):
+        mine = seen[0][27 * i:27 * (i + 1)]
+        want = {apply_move(apply_move(s, a), b) for a in range(N_ACTIONS)
+                for b in range(N_ACTIONS) if b != inverse_action(a)}
+        assert set(mine) == want and len(set(mine)) == 27
+        assert not ({apply_move(s, a) for a in range(N_ACTIONS)} | {s}) & set(mine)
+
+
+def test_two_move_target_gives_duplicate_states_their_own_targets():
+    """Catches deduplication across the batch (it changes the encoding stream and the cost)."""
+    s = apply_move(apply_move(apply_move(SOLVED, 1), 3), 5)
+    calls = []
+
+    class Spy(_ConstJudge):
+        def forward(self, states, generator):
+            calls.append(len(states))
+            return super().forward(states, generator)
+
+    y = vi.two_move_targets([s, s], Spy({}), N_ACTIONS, torch.Generator())
+    assert calls == [54] and y.shape == (2,) and y[0] == y[1]
+
+
+def test_train_judge_target_depth_2_trains_differently_and_deterministically(tmp_path):
+    """Catches target_depth being ignored, and a non-deterministic two-move path."""
+    def run(depth, d):
+        j = _judge(0)
+        vi.train_judge(j, "A", n_updates=3, batch=4, max_len=6, n_actions=N_ACTIONS,
+                       exclude=set(), probe=[(apply_move(SOLVED, 0), 1)], seed=0, sync_every=1,
+                       probe_every=10, draws=1,
+                       ckpt_dir=tmp_path / d, log=lambda m: None, target_depth=depth)
+        return j.state_dict()
+
+    a, b, c = run(2, "a"), run(2, "b"), run(1, "c")
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    assert any(not torch.equal(a[k], c[k]) for k in a)
+
+
+def test_target_depth_outside_1_2_is_refused():
+    """Catches a typo'd depth silently training with one-move targets."""
+    with pytest.raises(ValueError):
+        vi.train_step(_judge(0), _ConstJudge({}), None, [SOLVED], N_ACTIONS,
+                      torch.Generator(), target_depth=3)
