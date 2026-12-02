@@ -1,10 +1,11 @@
 """Approximate value iteration for a "moves to solved" judge (EXP-073).
 
 The judge learns from its OWN look-ahead through the simulator: a state's target is one move plus
-the best child's value under a frozen copy of the judge. No distance table is read here; probe and
-exclusion lists arrive as plain arguments. Training builds a graph through the spiking encoder in
-arm A, so nothing in this module may route through Brain.step or the look-ahead helpers, which run
-under no_grad.
+the best child's value under a frozen copy of the judge. EXP-086 adds a two-move target, built
+from grandchildren only (`target_depth=2`). No distance table is read here; probe and exclusion
+lists arrive as plain arguments. Training builds a graph through the spiking encoder in arm A, so
+nothing in this module may route through Brain.step or the look-ahead helpers, which run under
+no_grad.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from neuromorphic.envs.cube import SOLVED, apply_move, is_solved
+from neuromorphic.envs.cube import SOLVED, apply_move, inverse_action, is_solved
 
 
 READOUTS = ("concept", "wide")
@@ -111,6 +112,51 @@ def bellman_targets(states, jt, n_actions, generator, draws=1, *, apply_fn=apply
         return torch.where(solved, torch.zeros_like(y), y)
 
 
+def two_move_targets(states, jt, n_actions, generator, draws=1, *, apply_fn=apply_move,
+                     goal_fn=is_solved, inverse_fn=inverse_action):
+    """EXP-086's target: min over a of 1 if child c_a is solved, else 1 + min over b of (1 if
+    c_ab is solved else 1 + V'(c_ab)), with b never undoing a. The judge sees grandchildren only,
+    never children. Each state's grandchildren are deduplicated within that state (27 on the
+    2x2), never across the batch, so every state costs the same and duplicates in a batch keep
+    their own encodings. One batched call per draw, as bellman_targets."""
+    with torch.no_grad():
+        flat, index = [], []  # index[i][a][b]: position in flat, or None for the backtrack
+        for s in states:
+            mine, rows = {}, []
+            for a in range(n_actions):
+                c = apply_fn(s, a)
+                row = []
+                for b in range(n_actions):
+                    if b == inverse_fn(a):
+                        row.append(None)
+                        continue
+                    g = apply_fn(c, b)
+                    if g not in mine:
+                        mine[g] = len(flat)
+                        flat.append(g)
+                    row.append(mine[g])
+                rows.append(row)
+            index.append(rows)
+        vals = torch.stack([jt(flat, generator) for _ in range(draws)]).mean(dim=0)
+        dev = vals.device
+        vals = vals.tolist()
+        solved_g = [goal_fn(g) for g in flat]
+        out = []
+        for s, rows in zip(states, index):
+            if goal_fn(s):
+                out.append(0.0)
+                continue
+            best = float("inf")
+            for a, row in enumerate(rows):
+                if goal_fn(apply_fn(s, a)):
+                    best = min(best, 1.0)
+                    continue
+                inner = min(1.0 if solved_g[k] else 1.0 + vals[k] for k in row if k is not None)
+                best = min(best, 1.0 + inner)
+            out.append(best)
+        return torch.tensor(out, dtype=torch.float32, device=dev)
+
+
 def sync_target(judge):
     # `judge.sensory` may already have run a live-graph forward (train_step in arm A), which
     # leaves `mem1`/`mem2` as non-leaf tensors attached to that graph. torch's deepcopy protocol
@@ -134,8 +180,13 @@ def make_optimizer(judge, arm):
     raise ValueError(f"unknown arm {arm!r}")
 
 
-def train_step(judge, jt, optimizer, states, n_actions, generator, draws=1):
-    y = bellman_targets(states, jt, n_actions, generator, draws)
+def train_step(judge, jt, optimizer, states, n_actions, generator, draws=1, target_depth=1):
+    if target_depth == 1:
+        y = bellman_targets(states, jt, n_actions, generator, draws)
+    elif target_depth == 2:
+        y = two_move_targets(states, jt, n_actions, generator, draws)
+    else:
+        raise ValueError(f"target_depth must be 1 or 2, not {target_depth!r}")
     loss = F.mse_loss(judge(states, generator), y)
     optimizer.zero_grad()
     loss.backward()
@@ -270,7 +321,8 @@ def _save_checkpoint(ckpt_dir, judge, jt, opt, next_update, rng, generator, prob
 
 
 def train_judge(judge, arm, *, n_updates, batch, max_len, n_actions, exclude, probe, seed,
-                sync_every, probe_every, draws, ckpt_dir, log=print, device="cpu"):
+                sync_every, probe_every, draws, ckpt_dir, log=print, device="cpu",
+                target_depth=1):
     """Resumable approximate value iteration. Deterministic given `seed`: one
     `random.Random(seed)` drives the walks and one `torch.Generator().manual_seed(seed)` drives
     the stochastic encoding. Each probe pass uses its OWN `torch.Generator().manual_seed(seed)`
@@ -287,6 +339,9 @@ def train_judge(judge, arm, *, n_updates, batch, max_len, n_actions, exclude, pr
 
     `max_len` (EXP-085) is an int, or a callable taking the absolute update index and returning
     that update's max walk length, so a resumed run continues its schedule where it stopped.
+
+    `target_depth` (EXP-086): 1 is bellman_targets, unchanged; 2 is two_move_targets. It is not
+    stored in the checkpoint, so the caller passes the same value on every resume.
     """
     ckpt_dir = Path(ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -327,7 +382,7 @@ def train_judge(judge, arm, *, n_updates, batch, max_len, n_actions, exclude, pr
             jt = sync_target(judge)
         ml = max_len(update) if callable(max_len) else max_len
         states = random_walk_states(batch, ml, rng, n_actions, exclude)
-        loss_last = train_step(judge, jt, opt, states, n_actions, generator, draws)
+        loss_last = train_step(judge, jt, opt, states, n_actions, generator, draws, target_depth)
         if update % probe_every == 0 or update == n_updates - 1:
             probe_result = probe_judge(judge, probe, torch.Generator().manual_seed(seed))
             probes.append(probe_result)
