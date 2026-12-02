@@ -736,3 +736,132 @@ def test_every_exp086_record_must_come_from_one_checkout(tmp_path):
     p.write_text(json.dumps(r))
     with pytest.raises(SystemExit, match="checkout"):
         agg.run_all(out, e85_out=e85, e82_root=e82)
+
+
+import re  # noqa: E402
+
+_NO_BASH = sys.platform == "win32" or shutil.which("bash") is None
+needs_bash = pytest.mark.skipif(_NO_BASH, reason="the watcher is a VPS bash script")
+
+
+def test_chain_has_every_stage_in_spec_order():
+    text = (EXP / "chain086.ps1").read_text()
+    order = re.search(r'\$order = @\(([^)]*)\)', text).group(1)
+    assert [s.strip().strip('"') for s in order.split(",")] == [
+        "check", "gatec", "gater", "preflight", "train", "search", "gateha", "gatehb",
+        "aggregate"]
+    stages = re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text)
+    assert [(s, f) for s, f, _ in stages] == [
+        ("gatec", "gatec.py"), ("gater", "gater.py"), ("preflight", "preflight.py"),
+        ("train", "train.py"), ("search", "evaluate.py"), ("gateha", "gateh.py"),
+        ("gaters", "gater.py"), ("gatehb", "gateh.py")]
+    assert '"gater" "gater.py" @("--part", "train"' in text
+    assert '"gaters" "gater.py" @("--part", "search"' in text
+
+
+def test_chain_runs_on_the_laptop_cpu_with_4_and_12_workers():
+    text = (EXP / "chain086.ps1").read_text()
+    assert "cuda" not in text.lower()
+    assert "C:\\Users\\mlgbr\\Desktop\\Projects\\neuromorphic-nn-snn-research-project" in text
+    for s, f, argv in re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text):
+        if s != "gatec":
+            assert '"--device", "cpu"' in argv, s
+    assert '"train" "train.py" @("--device", "cpu", "--workers", "4")' in text
+    assert '"search" "evaluate.py" @("--device", "cpu", "--workers", "12")' in text
+    assert "test_exp086.py" in text and "verdict086.txt" in text
+
+
+def test_the_run_device_is_the_laptop_cpu_everywhere():
+    for f in ("preflight.py", "train.py", "evaluate.py", "gateh.py", "gater.py"):
+        text = (EXP / f).read_text()
+        assert 'ap.add_argument("--device", default=cells.DEVICE)' in text, f
+
+
+def test_drivers_have_no_em_dashes_or_backticks_in_strings():
+    for f in sorted(EXP.glob("*")):
+        if f.suffix not in (".py", ".ps1", ".sh"):
+            continue
+        text = f.read_text()
+        assert "\u2014" not in text, f.name
+        if f.suffix == ".ps1":
+            assert not re.search(r'"[^"\n]*`[^"\n]*"', text), f.name
+
+
+def _watch(tmp_path, status, rounds, crashes=0, boot=None):
+    """watch086.sh against a stub ssh answering `status` (None: unreachable) and recording each
+    launch, and a stub push recording each message. State persists in tmp_path."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    log = tmp_path / "calls.log"
+    (bin_ / "ssh").write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{tmp_path / "ssh.log"}"\n'
+        f'case "$*" in *launch086*) echo launch >> "{log}"; exit 0;; esac\n'
+        + ("exit 255\n" if status is None else f"echo '{status}'\n"))
+    (bin_ / "push").write_text(f'#!/usr/bin/env bash\necho "push $1" >> "{log}"\n')
+    for f in ("ssh", "push"):
+        (bin_ / f).chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    if crashes:
+        (state / "crashes").write_text(str(crashes))
+    if boot:
+        (state / "boot").write_text(boot)
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "WATCH086_SLEEP": "0",
+           "WATCH086_ROUNDS": str(rounds), "WATCH086_STATE": str(state),
+           "WATCH086_PUSH": str(bin_ / "push")}
+    r = subprocess.run(["bash", str(EXP / "watch086.sh")], env=env, capture_output=True,
+                       text=True, timeout=60)
+    calls = log.read_text().split("\n") if log.exists() else []
+    crashes = (state / "crashes").read_text().strip() if (state / "crashes").exists() else "0"
+    return r.returncode, [c for c in calls if c], crashes
+
+
+BOOT = "boot 2026-12-03 01:00:00"
+DEAD = f"False|py 0|ch 0|T 3|S 0|H 0|{BOOT}|2026-12-03 02:00:00 STOP: stage train failed"
+
+
+@needs_bash
+def test_watcher_relaunches_a_crashed_chain_and_stops_after_three(tmp_path):
+    code, calls, crashes = _watch(tmp_path, DEAD, rounds=5)
+    assert code == 4 and crashes == "3"
+    assert calls.count("launch") == 2 and calls[-1] == "push EXP-086: third crash, not relaunching"
+
+
+@needs_bash
+def test_watcher_never_relaunches_on_an_unreachable_laptop(tmp_path):
+    code, calls, crashes = _watch(tmp_path, None, rounds=4)
+    assert code == 5 and crashes == "0" and calls == ["push EXP-086: laptop unreachable"]
+
+
+@needs_bash
+def test_watcher_relaunches_after_a_reboot_without_counting_a_crash(tmp_path):
+    code, calls, crashes = _watch(tmp_path, DEAD, rounds=1, boot="boot 2026-12-02 01:00:00")
+    assert calls == ["launch"] and crashes == "0"
+
+
+@needs_bash
+def test_watcher_exits_on_a_verdict(tmp_path):
+    code, calls, _ = _watch(tmp_path, f"True|py 0|ch 0|T 12|S 24|H 10|{BOOT}|chain done",
+                            rounds=2)
+    assert code == 0 and calls == ["push EXP-086: verdict ready"]
+
+
+@needs_bash
+def test_the_cost_guard_is_a_deliberate_stop(tmp_path):
+    """REVIEW FOCUS 4. Catches a cost-guard stop the watcher would read as a crash and relaunch
+    (it would then train past a budget Michael never agreed to)."""
+    text = (EXP / "chain086.ps1").read_text()
+    assert "launch_ok" in text and 'Say ("STOP: cost guard' in text
+    assert "STOP: stage preflight failed" not in text
+    status = f"False|py 0|ch 0|T 0|S 0|H 2|{BOOT}|2026-12-03 01:30:00 STOP: cost guard, D is 1.80x O per update, over 1.5x; ask Michael"
+    code, calls, crashes = _watch(tmp_path, status, rounds=2)
+    assert code == 3 and calls == ["push EXP-086: chain stopped"] and crashes == "0"
+
+
+@needs_bash
+def test_watcher_polls_the_laptop_exp086_checkout(tmp_path):
+    _watch(tmp_path, f"False|py 4|ch 1|T 0|S 0|H 0|{BOOT}|stage train", rounds=1)
+    sent = (tmp_path / "ssh.log").read_text()
+    assert "experiments\\086_two_step_targets\\status086.ps1" in sent
