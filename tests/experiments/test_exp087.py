@@ -391,3 +391,198 @@ def test_train_workers_run_each_seed_in_a_spawned_process(tmp_path):
     assert "12 seeds, 2 workers" in r.stdout
     assert r.returncode != 0 and "no passing Gate C" in r.stderr, r.stderr[-2000:]
     assert "Pickl" not in r.stderr
+
+
+# ---------------------------------------------------------------- Task 3: search cells
+
+evaluate = _load("exp087_evaluate", EXP / "evaluate.py")
+
+
+def _inverse(s):
+    return next(a for a in range(N_ACTIONS) if apply_move(s, a) == SOLVED)
+
+
+S1 = apply_move(SOLVED, 0)                       # distance 1
+S2 = apply_move(apply_move(SOLVED, 1), 3)        # distance 2
+_T2 = ExactBFSDistance(max_depth=2)._table
+assert _T2[S1] == 1 and _T2[S2] == 2
+
+
+def _fake_search(monkeypatch, seen, solve=(True, False, True)):
+    monkeypatch.setattr(evaluate.e75, "load_judge",
+                        lambda arm, seed, root, required_updates, device: seen.update(
+                            arm=arm, seed=seed, root=root, req=required_updates, dev=device) or "J")
+    monkeypatch.setattr(evaluate.e75, "JudgeCritic", lambda j: ("critic", j))
+    monkeypatch.setattr(evaluate.e75, "load_cell",
+                        lambda d, s: seen.update(cell_depth=d) or ("agent", "head", ["f1", "f2"], 77))
+
+    def fake_eval(agent, head, states, **k):
+        seen.update(states=states, **k)
+        tr = k.get("trace")
+        solved = 0
+        if tr is not None:
+            for st, ok in zip(states, solve):
+                if ok:
+                    path, s = [], st
+                    while s != SOLVED:
+                        a = next(a for a in range(N_ACTIONS)
+                                 if _T2.get(apply_move(s, a), 99) < _T2[s])
+                        path.append(a)
+                        s = apply_move(s, a)
+                    tr.append([(a, False, [0.0] * N_ACTIONS) for a in path])
+                    solved += 1
+                else:
+                    tr.append([(0, False, [0.0] * N_ACTIONS)] * 3)
+        else:
+            solved = 1
+        return {"solved": solved, "n": len(states), "success_rate": solved / len(states),
+                "first_fire_len": {"4": 1}, "optimality": 99.0, "mean_steps": 1.0}
+    monkeypatch.setattr(evaluate, "evaluate_lookahead", fake_eval)
+
+
+def _d32k_state(out, seed, update=32000):
+    ck = cells.ckpt_dir(seed, out)
+    ck.mkdir(parents=True, exist_ok=True)
+    (ck / "state.json").write_text(json.dumps({"update": update}))
+
+
+def _write_set(out, seed, states, distances):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / cells.set_name(seed)).write_text(json.dumps(
+        {"seed": seed, "states": [list(s) for s in states], "distances": distances,
+         "sha256": randset.states_sha(states)}))
+
+
+def test_fixed_cell_is_exp086s_j4v(tmp_path, monkeypatch):
+    """The fixed-depth cell drifts from EXP-086's J4V (mode C, k 4, goal check 4, no-revisit,
+    the depth's own held-out set and budget) or loses a field EXP-086's records carry."""
+    seen = {}
+    _fake_search(monkeypatch, seen)
+    _d32k_state(tmp_path, 3)
+    r = evaluate.run_fixed("D32k", 11, 3, "cpu", tmp_path)
+    assert r["judge_updates"] == 32000
+    assert (seen["mode"], seen["k"], seen["k_goal"], seen["no_revisit"]) == ("C", 4, 4, True)
+    assert seen["depth"] == 11 and seen["cell_depth"] == 11 and seen["states"] == ["f1", "f2"]
+    assert seen["root"] == cells.judge_root("D32k", tmp_path) and seen["req"] == 32000
+    assert r["set"] == "fixed" and r["budget"] == 25
+    assert r["arm"] == "J4V-D32k" and r["judge"] == "D32k"
+    on_disk = json.loads((tmp_path / cells.search_name("D32k", 11, 3)).read_text())
+    for k in ("depth", "seed", "judge_seed", "k", "k_goal", "mode", "no_revisit", "fired4",
+              "judge_updates", "device", "device_name", "torch_version", "limit_states",
+              "wall_s", "git_commit", "solved", "success_rate"):
+        assert k in on_disk, k
+
+
+def test_random_cell_uses_the_31_move_budget_and_the_seeds_set(tmp_path, monkeypatch):
+    """A random cell searches with a depth-dependent budget, a different set from the seed's
+    record, or another stream than the depth-9 policy cell's."""
+    seen = {}
+    _fake_search(monkeypatch, seen)
+    _write_set(tmp_path, 3, [S1, S2, S1], [1, 2, 1])
+    r = evaluate.run_random("D24k", 3, "cpu", tmp_path)
+    assert seen["depth"] == 14 and seen["cell_depth"] == 9
+    assert seen["states"] == [S1, S2, S1]
+    assert seen["generator"].initial_seed() == 77 and seen["rng_seed"] == 77
+    assert (seen["mode"], seen["k"], seen["k_goal"], seen["no_revisit"]) == ("C", 4, 4, True)
+    assert r["set"] == "random" and r["budget"] == 31 and r["depth"] is None
+    assert r["arm"] == "J4V-D24k" and r["distances"] == [1, 2, 1]
+    assert r["set_sha256"] == randset.states_sha([S1, S2, S1])
+
+
+def test_outcomes_marks_unsolved_as_none():
+    """An unsolved state is recorded with its step count (as if solved), so by-distance rates
+    and optimality count failures as solves."""
+    tr_solved = [(_inverse(S1), False, [])]
+    tr_failed = [(0, False, [])] * 4
+    assert evaluate.outcomes([S1, S2], [tr_solved, tr_failed]) == [1, None]
+
+
+def test_random_optimality_uses_true_distances(tmp_path, monkeypatch):
+    """Random-cube optimality uses the budget depth (14) from evaluate_lookahead instead of each
+    state's true distance."""
+    assert evaluate.true_optimality([4, None, 6], [2, 9, 3]) == (2 + 3) / (4 + 6)
+    assert evaluate.true_optimality([None], [5]) == 0.0
+    seen = {}
+    _fake_search(monkeypatch, seen)
+    _write_set(tmp_path, 3, [S1, S2, S1], [1, 2, 1])
+    r = evaluate.run_random("O24k", 3, "cpu", tmp_path)
+    assert r["per_state_steps"][1] is None and r["solved"] == 2
+    assert r["optimality"] == evaluate.true_optimality(r["per_state_steps"], [1, 2, 1]) != 99.0
+
+
+def test_random_cell_refuses_a_count_that_does_not_match(tmp_path, monkeypatch):
+    """The replayed outcomes disagree with the search's own solved count and the record is
+    written anyway."""
+    seen = {}
+    _fake_search(monkeypatch, seen)
+    _write_set(tmp_path, 3, [S1, S2, S1], [1, 2, 1])
+    real = evaluate.evaluate_lookahead
+    monkeypatch.setattr(evaluate, "evaluate_lookahead",
+                        lambda *a, **k: {**real(*a, **k), "solved": 3})
+    with pytest.raises(SystemExit, match="solved"):
+        evaluate.run_random("O24k", 3, "cpu", tmp_path)
+    assert not (tmp_path / cells.random_name("O24k", 3)).exists()
+
+
+def test_random_cell_judges_read_their_own_roots(tmp_path, monkeypatch):
+    """A random cell for D24k or O24k reads EXP-087's own arm (or the reverse), or accepts a
+    judge at another update."""
+    _write_set(tmp_path, 3, [S1, S2, S1], [1, 2, 1])
+    _d32k_state(tmp_path, 3)
+    for judge, root, req in (("D32k", cells.arm_root(tmp_path), 32000),
+                             ("D24k", cells.E86_OUT / "arm_D", 24000),
+                             ("O24k", cells.E85_OUT / "arm_O", 24000)):
+        seen = {}
+        _fake_search(monkeypatch, seen)
+        evaluate.run_random(judge, 3, "cpu", tmp_path)
+        assert (seen["root"], seen["req"], seen["arm"]) == (root, req, cells.SRC_ARM), judge
+
+
+def test_random_cell_refuses_an_unfinished_judge(tmp_path):
+    """D32k's random cells run on a judge that has not reached 32,000 (EXP-075's load_judge
+    must refuse it, not evaluate the update-28,000 checkpoint)."""
+    _write_set(tmp_path, 0, [S1, S2], [1, 2])
+    ck = cells.ckpt_dir(0, tmp_path)
+    ck.mkdir(parents=True)
+    (ck / "state.json").write_text(json.dumps({"update": 28000}))
+    torch.save({}, ck / "judge.pt")
+    with pytest.raises(SystemExit, match="evaluation needs 32000"):
+        evaluate.run_random("D32k", 0, "cpu", tmp_path)
+    assert not (tmp_path / cells.random_name("D32k", 0)).exists()
+
+
+def test_trace_does_not_change_the_result():
+    """Recording the trace (needed for per-state outcomes) changes the search's stream or its
+    result."""
+    agent, head, states, train_seed = evaluate.e75.load_cell(9, 0)
+    kw = dict(depth=9, mode="G", k=0, rng_seed=train_seed, imag_seed=train_seed)
+    a = evaluate.evaluate_lookahead(agent, head, states[:3],
+                                    generator=torch.Generator().manual_seed(train_seed), **kw)
+    tr = []
+    b = evaluate.evaluate_lookahead(agent, head, states[:3],
+                                    generator=torch.Generator().manual_seed(train_seed),
+                                    trace=tr, **kw)
+    assert a == b and len(tr) == 3
+
+
+def test_search_pending_orders_long_cells_first_and_skips_finished(tmp_path):
+    """The pool starts the short depth-9 cells first (the run ends with long cells on few
+    workers), or reruns a finished cell."""
+    (tmp_path / cells.random_name("D24k", 0)).write_text("{}")
+    (tmp_path / cells.search_name("D32k", 11, 5)).write_text("{}")
+    jobs = evaluate.pending(tmp_path)
+    assert len(jobs) == 36 + 24 - 2
+    kinds = [j[0] for j in jobs]
+    assert kinds == sorted(kinds, key=["rand", "fixed"].index)
+    fixed = [j for j in jobs if j[0] == "fixed"]
+    assert [j[2] for j in fixed] == [11] * 11 + [9] * 12
+    assert ("rand", "D24k", None, 0) not in jobs and ("fixed", "D32k", 11, 5) not in jobs
+    assert {j[1] for j in jobs if j[0] == "fixed"} == {"D32k"}
+
+
+def test_search_workers_run_each_cell_in_a_spawned_process(tmp_path):
+    """The search pool is not forced to spawn, or a worker cannot pickle its job. With no judges
+    and no sets in the folder, every job fails inside a worker."""
+    r = _driver(tmp_path, "evaluate.py", "--workers", "2")
+    assert "60 cells, 2 workers" in r.stdout
+    assert r.returncode != 0 and "Pickl" not in r.stderr, r.stderr[-2000:]
