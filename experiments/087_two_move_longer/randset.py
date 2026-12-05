@@ -123,6 +123,15 @@ def _g81():
     return _G81[0]
 
 
+def fresh_sha(seed: int, table=None) -> str:
+    """The sha of seed's draw, computed from scratch (the pre-flight runs this in a new process
+    and compares it with the record write_sets wrote)."""
+    if table is None:
+        from neuromorphic.envs.cube_distance import ExactBFSDistance
+        table = ExactBFSDistance(max_depth=None)._table
+    return states_sha(draw(seed, all_states(table)))
+
+
 def read_sets(out=cells.OUT) -> list[dict]:
     return [json.loads((Path(out) / cells.set_name(s)).read_text()) for s in cells.SEEDS]
 
@@ -130,7 +139,11 @@ def read_sets(out=cells.OUT) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=cells.OUT)
+    ap.add_argument("--sha", type=int, default=None, help="print one seed's draw sha and exit")
     args = ap.parse_args()
+    if args.sha is not None:
+        print(fresh_sha(args.sha), flush=True)
+        return
     missing = [s for s in cells.SEEDS if not (args.out_dir / cells.set_name(s)).exists()]
     if missing:
         print(f"EXP-087 random sets: drawing {len(missing)} seeds", flush=True)
