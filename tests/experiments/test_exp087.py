@@ -994,17 +994,18 @@ def _block(text, start, end):
 
 def test_chain_has_every_stage_in_spec_order():
     """A stage missing or out of order (training before Gate R or Gate S, the search before
-    training)."""
+    training). Final review: Gate R (search) runs BEFORE training (spec section 13), so a
+    reference that does not reproduce voids in an hour, not after two days."""
     text = _chain()
     order = re.search(r'\$order = @\(([^)]*)\)', text).group(1)
     assert [s.strip().strip('"') for s in order.split(",")] == [
-        "check", "gatec", "gater", "randset", "preflight", "train", "search", "gateha",
-        "gatehb", "aggregate"]
+        "check", "gatec", "gater", "randset", "preflight", "gaters", "train", "search",
+        "gateha", "gatehb", "aggregate"]
     stages = re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text)
     # Gate C and the random sets run inline, so their failures are deliberate STOPs.
     assert [(s, f) for s, f, _ in stages] == [
-        ("gater", "gater.py"), ("preflight", "preflight.py"), ("train", "train.py"),
-        ("search", "evaluate.py"), ("gateha", "gateh.py"), ("gaters", "gater.py"),
+        ("gater", "gater.py"), ("preflight", "preflight.py"), ("gaters", "gater.py"),
+        ("train", "train.py"), ("search", "evaluate.py"), ("gateha", "gateh.py"),
         ("gatehb", "gateh.py")]
     assert '"gater" "gater.py" @("--part", "train"' in text
     assert '"gaters" "gater.py" @("--part", "search"' in text

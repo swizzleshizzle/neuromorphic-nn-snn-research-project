@@ -1,14 +1,14 @@
 # EXP-087 chain for the laptop (SwizzlesDuo, CPU): check -> Gate C (copy EXP-086's final arm D)
 # -> Gate R (train) replay of EXP-086's arm D -> random sets and Gate S -> pre-flight (random-cell
-# timing, sampler determinism) -> train (12 seeds, 4 workers, 24,000 to 32,000) -> search (60
-# cells, 12 workers) -> Gate H (a) search replay and Gate R (search) -> Gate H (b) training
+# timing, sampler determinism) -> Gate R (search) -> train (12 seeds, 4 workers, 24,000 to 32,000) -> search (60
+# cells, 12 workers) -> Gate H (a) search replay -> Gate H (b) training
 # replay -> aggregate into C:\Users\mlgbr\verdict087.txt. Re-runnable from the top: every stage
 # skips finished work and training resumes its checkpoints, so a Windows Update restart costs at
 # most 250 updates per seed. It reads EXP-086's arm D (with its laptop-only target network,
 # optimizer and snapshots) and EXP-085's arm O in this checkout and never writes them. Launch it
 # from the VPS with launch087.ps1 (Win32_Process.Create).
 # NO BACKTICKS IN DOUBLE-QUOTED OUTPUT STRINGS, and NO COMMA-SEPARATED ARGUMENTS across ssh.
-param([ValidateSet("check","gatec","gater","randset","preflight","train","search","gateha","gatehb","aggregate")][string]$From = "check")
+param([ValidateSet("check","gatec","gater","randset","preflight","gaters","train","search","gateha","gatehb","aggregate")][string]$From = "check")
 $repo = "C:\Users\mlgbr\Desktop\Projects\neuromorphic-nn-snn-research-project"
 $py = Join-Path $repo ".venv\Scripts\python.exe"
 $exp = "experiments\087_two_move_longer"
@@ -35,7 +35,7 @@ function Stage($name, $script, $argv) {
     if ($code -ne 0) { Say "STOP: stage $name failed"; exit 1 }
 }
 Say "chain start from $From at $(git rev-parse --short HEAD)"
-$order = @("check","gatec","gater","randset","preflight","train","search","gateha","gatehb","aggregate")
+$order = @("check","gatec","gater","randset","preflight","gaters","train","search","gateha","gatehb","aggregate")
 $go = $false
 foreach ($s in $order) {
     if ($s -eq $From) { $go = $true }
@@ -84,12 +84,12 @@ foreach ($s in $order) {
             Say ("pre-flight launch_ok " + $ok)
             if ($parts[0] -ne "True") { Say "STOP: sampler not deterministic, a fresh process drew another set; see exp087_preflight.json"; exit 1 }
         }
+        # Spec section 13: Gate R (search) runs before training; D24k never changes, so a
+        # reference that does not reproduce voids in an hour instead of after two days.
+        "gaters" { Stage "gaters" "gater.py" @("--part", "search", "--device", "cpu") }
         "train" { Stage "train" "train.py" @("--device", "cpu", "--workers", "4") }
         "search" { Stage "search" "evaluate.py" @("--device", "cpu", "--workers", "12") }
-        "gateha" {
-            Stage "gateha" "gateh.py" @("--part", "a", "--device", "cpu")
-            Stage "gaters" "gater.py" @("--part", "search", "--device", "cpu")
-        }
+        "gateha" { Stage "gateha" "gateh.py" @("--part", "a", "--device", "cpu") }
         "gatehb" { Stage "gatehb" "gateh.py" @("--part", "b", "--device", "cpu") }
         "aggregate" {
             $a = & $py (Join-Path $exp "aggregate.py") 2>&1 | Out-String

@@ -207,3 +207,16 @@ If the two draws differ, the chain stops before training.
 - D32k's legs reuse EXP-086's `train_to`; the only new constants are the legs and the end update.
 - Every new record keeps EXP-086's field set, plus `budget` and `set` ("fixed" or "random") on
   search records.
+
+## 13. Amendment 2026-12-05 (final review, before any number exists)
+
+- **Gate R (search) runs before training**, as its own chain stage after the pre-flight, instead
+  of beside Gate H. D24k never changes, so nothing is lost by running it first, and a reference
+  that does not reproduce now voids the run in about an hour instead of after two days. Its bar
+  and its record are unchanged.
+- **Search cells are not resumable.** Section 10's crash plan said a crash costs at most 10
+  search states. That was wrong: a random cell records the per-state trace, which
+  `evaluate_lookahead` cannot combine with its checkpoint, and the fixed cells (EXP-086's) never
+  used one. A restart during the search loses every cell in progress, up to about one wave of 12
+  cells (about 3 h each under load). Results are unaffected; only the schedule is. Training still
+  loses at most 250 updates per seed.
