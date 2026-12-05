@@ -731,3 +731,247 @@ def test_randset_sha_mode_prints_the_draws_sha(tmp_path):
     with itself while the records disagree)."""
     table = ExactBFSDistance(max_depth=6)._table
     assert randset.fresh_sha(0, table=table) == randset.write_sets(tmp_path, [0], table)[0]["sha256"]
+
+
+# ---------------------------------------------------------------- Task 5: aggregator
+
+S12 = list(range(12))
+
+
+def _per(v):
+    return list(v) if isinstance(v, (list, tuple)) else [v] * 12
+
+
+def _gl(overall, far):
+    bd = {str(d): {"hit": 0.6, "chance": 0.2, "n": 50} for d in (7, 8)}
+    bd.update({str(d): {"hit": far, "chance": 0.0, "n": 50} for d in (9, 10, 11)})
+    return {"margin": overall, "by_distance": bd, "hit": 0.5, "chance": 0.2, "n": 250}
+
+
+def _w(path, obj):
+    path.write_text(json.dumps(obj))
+
+
+def _cell(judge, s, rate, updates, commit="abc", **extra):
+    return {"arm": f"J4V-{judge}", "judge": judge, "seed": s, "judge_seed": s, "k": 4,
+            "k_goal": 4, "mode": "C", "no_revisit": True, "judge_updates": updates,
+            "device": "cpu", "limit_states": None, "n": 200, "solved": round(rate * 200),
+            "success_rate": rate, "optimality": 0.8, "mean_steps": 11.0,
+            "goal_fired_frac": 0.5, "first_fire_len": {"4": 1}, "wall_s": 300.0,
+            "git_commit": commit, **extra}
+
+
+def _rand_rec(judge, s, rate, setrec, updates, commit="abc"):
+    k = round(rate * 200)
+    steps = [10] * k + [None] * (200 - k)
+    return _cell(judge, s, rate, updates, commit, depth=None, set="random", budget=31,
+                 per_state_steps=steps, distances=setrec["distances"],
+                 set_sha256=setrec["sha256"])
+
+
+def _train(u, s, overall, far, commit="abc", **extra):
+    return {"arm": "D", "seed": s, "n_updates": u, "device": "cpu", "gate_l": _gl(overall, far),
+            "git_commit": commit, "loss_last": 0.7, "encoder_drift": 1.0, "s_per_update": 5.0,
+            "wall_s": 400.0, "n_probe": 550, **extra}
+
+
+def _agg_world(tmp, *, d11=(0.30, 0.30), d9=(0.75, 0.75), rnd=(0.35, 0.35, 0.30),
+               overall=0.40, gate_c=True, r_train=True, r_same=True, h_a_same=True, h_b=True,
+               even_sampler=False, wrong_set=False, commit32="abc"):
+    """EXP-087's records in out; EXP-086's D24k in e86; EXP-085's O in e85; X16k in e82. Pairs
+    are (D32k, D24k); rnd is (D32k, D24k, O24k)."""
+    out, e86, e85, e82 = tmp / "out", tmp / "e86", tmp / "e85", tmp / "e82"
+    for p in (out, e86, e85, e82):
+        p.mkdir()
+    rng = random.Random(0)
+    c86, c85 = cells.c86, cells.c85
+    for s in S12:
+        ds = _uniform_distances(rng, 200)
+        if even_sampler:
+            ds = [d if d % 2 == 0 else d + 1 for d in ds]
+        states = [[s, i] for i in range(200)]
+        setrec = {"seed": s, "states": states, "distances": ds,
+                  "sha256": randset.states_sha([tuple(x) for x in states]), "git_commit": "abc"}
+        _w(out / cells.set_name(s), setrec)
+        _w(out / cells.gatec_name(s), {"pass": gate_c or s != 5, "git_commit": "abc"})
+        _w(e82 / f"exp082_J4V-X16k_d9_s{s}.json", {"success_rate": 0.62})
+        _w(e82 / f"exp082_J4V-X16k_d11_s{s}.json", {"success_rate": 0.21})
+        _w(e86 / c86.record_name(24000, s),
+           _train(24000, s, 0.40, 0.15, "84c", max_len_schedule=cells.SCHEDULE_LABEL,
+                  target_depth=2, batch=222))
+        for u in cells.RECORD_LEGS:
+            _w(out / cells.record_name(u, s),
+               _train(u, s, _per(overall)[s], 0.16, commit32 if u == 32000 else "abc",
+                      max_len_schedule=cells.SCHEDULE_LABEL, target_depth=2, batch=222))
+        for d, rates in ((11, d11), (9, d9)):
+            _w(out / cells.search_name("D32k", d, s),
+               _cell("D32k", s, _per(rates[0])[s], 32000, depth=d, set="fixed", budget=2 * d + 3))
+            _w(e86 / c86.search_name("D", d, s),
+               {**_cell("D", s, _per(rates[1])[s], 24000, "84c"), "depth": d})
+            _w(e85 / c85.search_name("O", d, s),
+               {**_cell("O", s, 0.6 if d == 9 else 0.26, 24000, "518"), "depth": d})
+        for j, rate in zip(cells.JUDGES, rnd):
+            rec = _rand_rec(j, s, _per(rate)[s], setrec, cells.judge_updates(j))
+            if wrong_set and j == "O24k" and s == 4:
+                rec["set_sha256"] = "0" * 64
+            _w(out / cells.random_name(j, s), rec)
+    for kind, s in gateh.search_picks():
+        src = (cells.search_name("D32k", 11, s) if kind == "d11"
+               else cells.random_name("D32k", s))
+        r = json.loads((out / src).read_text())
+        if not h_a_same:
+            r["solved"] += 1
+        _w(out / cells.h_search_name(kind, s), {**r, "wall_s": 1.0})
+    for s in gateh.train_picks():
+        _w(out / cells.h_train_name(s), {"arm": "D", "seed": s, "device": "cpu",
+                                         "equal": h_b, "git_commit": "abc"})
+    for s in gater.train_picks():
+        _w(out / cells.r_train_name(s), {"arm": "D", "seed": s, "device": "cpu",
+                                         "equal": r_train, "git_commit": "abc"})
+    for d, s in gater.search_picks():
+        r = json.loads((e86 / c86.search_name("D", d, s)).read_text())
+        if not r_same:
+            r["solved"] += 1
+        _w(out / cells.r_search_name(d, s),
+           {**r, "arm": "J4V-D24k", "judge": "D24k", "set": "fixed", "budget": 2 * d + 3,
+            "wall_s": 2.0, "git_commit": "abc"})
+    _w(out / cells.PREFLIGHT_NAME, {"s_per_state": 60.0, "sampler_deterministic": True,
+                                    "launch_ok": True, "device": "cpu", "git_commit": "abc"})
+    return out, e86, e85, e82
+
+
+agg = _load("exp087_aggregate", EXP / "aggregate.py")
+
+
+def _verdict(tmp, **kw):
+    out, e86, e85, e82 = _agg_world(tmp, **kw)
+    return agg.run_all(out, e86_out=e86, e85_out=e85, e82_root=e82)
+
+
+def test_verdict_has_a_line_for_every_row_of_spec_section_7():
+    """A missing row, rows out of the spec's order, or the unresolved band left in the prose
+    (the gate-calibration rule's EXP-068 lesson)."""
+    v = agg.verdict
+    C, R = "CONFIRMED", "REFUTED"
+    ok = (True,) * 5
+    assert v(False, True, True, True, True, C, 0.0, 0.1, False) == "VOID"
+    assert v(True, False, True, True, True, C, 0.0, 0.1, False) == "VOID (REFERENCE NOT REPRODUCED)"
+    assert v(True, True, False, True, True, C, 0.0, 0.1, False) == "VOID (RANDOM SET NOT UNIFORM)"
+    assert v(True, True, True, False, True, C, 0.0, 0.1, False) == "VOID (NOT REPRODUCIBLE)"
+    assert v(True, True, True, True, False, C, 0.0, 0.1, False) == "UNRESOLVED (ARM UNTRAINED)"
+    assert (v(*ok, C, 0.0, 0.1, True)
+            == "TWO-MOVE TRAINING KEEPS PAYING AT DEPTH 11, COSTS DEPTH 9")
+    assert v(*ok, C, 0.0, 0.1, False) == "TWO-MOVE TRAINING KEEPS PAYING"
+    assert v(*ok, R, 0.06, 0.035, True) == "UNRESOLVED (GAIN BELOW RESOLUTION)"
+    assert v(*ok, R, 0.06, 0.01, True) == "MORE TWO-MOVE TRAINING COSTS DEPTH 9"
+    assert v(*ok, "CONFIRMED (SMALL)", 0.01, 0.02, False) == "TWO-MOVE GAIN SATURATES BY 24,000"
+
+
+def test_bars_are_the_spec_values():
+    assert agg.C_MIN == 0.03 and agg.CLAIM_ALPHA == 0.025 and agg.GUARD_DROP == -0.05
+    assert agg.GATE_T_THRESHOLD == 0.1356358024691358
+
+
+def test_claim_1_is_d32k_minus_d24k_at_depth_11(tmp_path):
+    """Claim 1 read at depth 9, against EXP-085's O, or the judges the wrong way round."""
+    r = _verdict(tmp_path, d11=(0.35, 0.30))
+    assert r["verdict"] == "TWO-MOVE TRAINING KEEPS PAYING" and r["claims"]["1"][0] == "CONFIRMED"
+
+
+def test_claim_1_reversed_does_not_confirm(tmp_path):
+    assert _verdict(tmp_path, d11=(0.30, 0.35))["verdict"] == "TWO-MOVE GAIN SATURATES BY 24,000"
+
+
+def test_a_gain_of_003_that_does_not_resolve_is_unresolved(tmp_path):
+    """The band spec section 7 names must come out of the aggregator as its own verdict."""
+    noisy = [0.30 + x for x in (0.30, -0.15) * 6]  # mean +0.075 over D24k, signs mixed
+    r = _verdict(tmp_path, d11=(noisy, 0.30))
+    assert r["claims"]["1"][2] >= 0.03 and r["claims"]["1"][1] >= 0.025
+    assert r["verdict"] == "UNRESOLVED (GAIN BELOW RESOLUTION)"
+
+
+def test_the_guard_alone_gives_its_own_row(tmp_path):
+    assert (_verdict(tmp_path, d9=(0.65, 0.75))["verdict"]
+            == "MORE TWO-MOVE TRAINING COSTS DEPTH 9")
+
+
+def test_claims_2_and_3_print_but_never_change_the_verdict(tmp_path):
+    """A random-cube gain overrides the depth-11 primary (spec section 7 keeps verdicts
+    comparable across EXP-082 to EXP-087)."""
+    r = _verdict(tmp_path, rnd=(0.40, 0.35, 0.30))
+    assert r["claims"]["2"][0] == "CONFIRMED" and r["claims"]["3"][0] == "CONFIRMED"
+    assert r["verdict"] == "TWO-MOVE GAIN SATURATES BY 24,000"
+    assert any(l.startswith("CLAIM 2 D32k - D24k random cubes") and l.endswith("CONFIRMED")
+               for l in r["lines"])
+
+
+def test_claim_3_is_d24k_minus_o24k_on_random_cubes(tmp_path):
+    """Claim 3 compares the wrong judges (D32k against O, or O against D24k)."""
+    r = _verdict(tmp_path, rnd=(0.30, 0.35, 0.30))
+    assert r["claims"]["3"][0] == "CONFIRMED" and r["claims"]["2"][0] == "REFUTED"
+    sub = tmp_path / "b"
+    sub.mkdir()
+    assert _verdict(sub, rnd=(0.40, 0.30, 0.35))["claims"]["3"][0] == "REFUTED"
+
+
+def test_a_failed_gate_s_voids_the_whole_run(tmp_path):
+    """A non-uniform set voids only the random claims, or not at all (spec section 7: the code
+    is not the code the spec describes)."""
+    assert (_verdict(tmp_path, even_sampler=True, d11=(0.35, 0.30))["verdict"]
+            == "VOID (RANDOM SET NOT UNIFORM)")
+
+
+def test_a_random_record_that_searched_another_set_voids(tmp_path):
+    """A random cell searched states other than its seed's recorded set and still counts."""
+    assert (_verdict(tmp_path, wrong_set=True, d11=(0.35, 0.30))["verdict"]
+            == "VOID (RANDOM SET NOT UNIFORM)")
+
+
+@pytest.mark.parametrize("kw", [{"r_train": False}, {"r_same": False}])
+def test_a_gate_r_mismatch_voids(tmp_path, kw):
+    assert (_verdict(tmp_path, d11=(0.35, 0.30), **kw)["verdict"]
+            == "VOID (REFERENCE NOT REPRODUCED)")
+
+
+@pytest.mark.parametrize("kw", [{"h_a_same": False}, {"h_b": False}])
+def test_a_gate_h_mismatch_voids(tmp_path, kw):
+    assert _verdict(tmp_path, d11=(0.35, 0.30), **kw)["verdict"] == "VOID (NOT REPRODUCIBLE)"
+
+
+def test_untrained_d32k_is_unresolved(tmp_path):
+    assert _verdict(tmp_path, overall=0.05)["verdict"] == "UNRESOLVED (ARM UNTRAINED)"
+
+
+def test_a_failed_gate_c_is_void(tmp_path):
+    assert _verdict(tmp_path, gate_c=False)["verdict"] == "VOID"
+
+
+@pytest.mark.parametrize("field,value", [("budget", 25), ("set", "fixed"), ("depth", 11),
+                                         ("judge_updates", 24000)])
+def test_a_random_record_with_the_wrong_budget_or_set_is_refused(tmp_path, field, value):
+    """A random cell run at a depth budget, recorded as fixed, or on the wrong judge update is
+    read as a random-cube result."""
+    out, e86, e85, e82 = _agg_world(tmp_path)
+    p = out / cells.random_name("D32k", 7)
+    r = json.loads(p.read_text())
+    r[field] = value
+    p.write_text(json.dumps(r))
+    with pytest.raises(SystemExit, match=field):
+        agg.run_all(out, e86_out=e86, e85_out=e85, e82_root=e82)
+
+
+def test_every_exp087_record_must_come_from_one_checkout(tmp_path):
+    """Records from two code versions are aggregated as one run."""
+    with pytest.raises(SystemExit, match="more than one checkout"):
+        _verdict(tmp_path, commit32="zzz")
+
+
+def test_reported_block_has_random_rates_by_distance_band(tmp_path):
+    """The headline random-cube numbers, and their split by true distance, are missing from the
+    output."""
+    rep = _verdict(tmp_path)["reported"]
+    for j in cells.JUDGES:
+        assert any(l.startswith(f"  random cubes {j}:") for l in rep), j
+    bands = [l for l in rep if l.startswith("    by distance:")]
+    assert len(bands) == 3 and all(all(b in l for b in cells.BANDS) for l in bands)
+    assert any("margin at distance 9: u24000" in l and "u32000" in l for l in rep)
