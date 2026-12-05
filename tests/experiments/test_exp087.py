@@ -981,7 +981,9 @@ def test_reported_block_has_random_rates_by_distance_band(tmp_path):
 
 import re  # noqa: E402
 
-needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+# Windows has a bash (Git) that cannot run the Linux stubs; the watcher only runs on the VPS.
+_NO_BASH = sys.platform == "win32" or shutil.which("bash") is None
+needs_bash = pytest.mark.skipif(_NO_BASH, reason="the watcher is a VPS bash script")
 
 
 def _chain():
