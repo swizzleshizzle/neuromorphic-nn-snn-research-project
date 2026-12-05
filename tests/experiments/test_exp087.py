@@ -975,3 +975,193 @@ def test_reported_block_has_random_rates_by_distance_band(tmp_path):
     bands = [l for l in rep if l.startswith("    by distance:")]
     assert len(bands) == 3 and all(all(b in l for b in cells.BANDS) for l in bands)
     assert any("margin at distance 9: u24000" in l and "u32000" in l for l in rep)
+
+
+# ---------------------------------------------------------------- Task 6: chain and watcher
+
+import re  # noqa: E402
+
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+def _chain():
+    return (EXP / "chain087.ps1").read_text()
+
+
+def _block(text, start, end):
+    return text[text.index(f'"{start}" {{'):text.index(f'"{end}" {{')]
+
+
+def test_chain_has_every_stage_in_spec_order():
+    """A stage missing or out of order (training before Gate R or Gate S, the search before
+    training)."""
+    text = _chain()
+    order = re.search(r'\$order = @\(([^)]*)\)', text).group(1)
+    assert [s.strip().strip('"') for s in order.split(",")] == [
+        "check", "gatec", "gater", "randset", "preflight", "train", "search", "gateha",
+        "gatehb", "aggregate"]
+    stages = re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text)
+    # Gate C and the random sets run inline, so their failures are deliberate STOPs.
+    assert [(s, f) for s, f, _ in stages] == [
+        ("gater", "gater.py"), ("preflight", "preflight.py"), ("train", "train.py"),
+        ("search", "evaluate.py"), ("gateha", "gateh.py"), ("gaters", "gater.py"),
+        ("gatehb", "gateh.py")]
+    assert '"gater" "gater.py" @("--part", "train"' in text
+    assert '"gaters" "gater.py" @("--part", "search"' in text
+
+
+def test_chain_runs_on_the_laptop_cpu_with_4_and_12_workers():
+    text = _chain()
+    assert "cuda" not in text.lower()
+    assert "C:\\Users\\mlgbr\\Desktop\\Projects\\neuromorphic-nn-snn-research-project" in text
+    for s, f, argv in re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text):
+        assert '"--device", "cpu"' in argv, s
+    assert '"train" "train.py" @("--device", "cpu", "--workers", "4")' in text
+    assert '"search" "evaluate.py" @("--device", "cpu", "--workers", "12")' in text
+    assert "test_exp087.py" in text and "verdict087.txt" in text and "chain087.log" in text
+
+
+def test_the_run_device_is_the_laptop_cpu_everywhere():
+    for f in ("preflight.py", "train.py", "evaluate.py", "gateh.py", "gater.py"):
+        assert 'ap.add_argument("--device", default=cells.DEVICE)' in (EXP / f).read_text(), f
+
+
+def test_check_requires_exp086s_torch_version_and_laptop_files():
+    """A laptop whose torch changed since EXP-086 voids Gate R (search) after the whole run; a
+    laptop missing EXP-086's target networks, optimizers or snapshots (the pull procedure moved
+    them) fails Gate C or Gate R hours in. The check stage stops first."""
+    block = _block(_chain(), "check", "gatec")
+    assert "torch_version" in block and "exp086_J4V-D_d9_s0.json" in block
+    assert 'Say "STOP: torch' in block
+    for f in ("'jt.pt'", "'opt.pt'", "'snap_u23751'", "'arm_O'"):
+        assert f in block, f
+
+
+def test_a_failed_gate_r_train_stops_the_chain_before_training():
+    block = _block(_chain(), "gater", "randset")
+    assert "exp087_R_D_s" in block and "equal" in block
+    assert 'Say "STOP: Gate R (train) failed' in block and "exit 1" in block
+    assert all(cells.r_train_name(s).startswith("exp087_R_D_s") for s in gater.train_picks())
+
+
+def test_a_failed_gate_c_or_gate_s_is_a_deliberate_stop_not_a_crash():
+    """A voiding Gate C or Gate S the watcher relaunches twice and then reports as a crash."""
+    text = _chain()
+    c = _block(text, "gatec", "gater")
+    assert 'Stage "gatec"' not in c and 'Say "STOP: Gate C failed' in c and "gatec.py" in c
+    s = _block(text, "randset", "preflight")
+    assert 'Stage "randset"' not in s and 'Say "STOP: Gate S failed' in s and "randset.py" in s
+
+
+def test_a_nondeterministic_sampler_stops_before_training():
+    block = _block(_chain(), "preflight", "train")
+    assert "launch_ok" in block and 'Say "STOP: sampler not deterministic' in block
+
+
+def _deliberate_stops(text):
+    """The chain's STOP messages other than the Stage helper's own crash line."""
+    return [m for m in re.findall(r'Say \(?"(STOP: [^"]*)"', text) if "$name" not in m]
+
+
+def test_every_deliberate_stop_reads_as_one_to_the_watcher():
+    stops = _deliberate_stops(_chain())
+    for want in ("STOP: neuromorphic", "STOP: EXP-086", "STOP: torch", "STOP: tests failed",
+                 "STOP: Gate C failed", "STOP: Gate R (train) failed", "STOP: Gate S failed",
+                 "STOP: sampler not deterministic", "STOP: the aggregate"):
+        assert any(s.startswith(want) for s in stops), want
+    assert not any(re.search(r"STOP: stage .* failed", s) for s in stops)
+
+
+def test_drivers_have_no_em_dashes_or_backticks_in_strings():
+    for f in sorted(EXP.glob("*")):
+        if f.suffix not in (".py", ".ps1", ".sh"):
+            continue
+        text = f.read_text()
+        assert "\u2014" not in text, f.name
+        if f.suffix == ".ps1":
+            assert not re.search(r'"[^"\n]*`[^"\n]*"', text), f.name
+
+
+def _watch(tmp_path, status, rounds, crashes=0, boot=None):
+    """watch087.sh against a stub ssh answering `status` (None: unreachable) and recording each
+    launch, and a stub push recording each message. State persists in tmp_path."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    log = tmp_path / "calls.log"
+    (bin_ / "ssh").write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{tmp_path / "ssh.log"}"\n'
+        f'case "$*" in *launch087*) echo launch >> "{log}"; exit 0;; esac\n'
+        + ("exit 255\n" if status is None else f"echo '{status}'\n"))
+    (bin_ / "push").write_text(f'#!/usr/bin/env bash\necho "push $1" >> "{log}"\n')
+    for f in ("ssh", "push"):
+        (bin_ / f).chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    if crashes:
+        (state / "crashes").write_text(str(crashes))
+    if boot:
+        (state / "boot").write_text(boot)
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "WATCH087_SLEEP": "0",
+           "WATCH087_ROUNDS": str(rounds), "WATCH087_STATE": str(state),
+           "WATCH087_PUSH": str(bin_ / "push")}
+    r = subprocess.run(["bash", str(EXP / "watch087.sh")], env=env, capture_output=True,
+                       text=True, timeout=60)
+    calls = log.read_text().split("\n") if log.exists() else []
+    crashes = (state / "crashes").read_text().strip() if (state / "crashes").exists() else "0"
+    return r.returncode, [c for c in calls if c], crashes
+
+
+BOOT = "boot 2026-12-06 01:00:00"
+DEAD = f"False|py 0|ch 0|T 3|S 0|H 0|{BOOT}|2026-12-06 02:00:00 STOP: stage train failed"
+
+
+@needs_bash
+def test_watcher_relaunches_a_crashed_chain_and_stops_after_three(tmp_path):
+    code, calls, crashes = _watch(tmp_path, DEAD, rounds=5)
+    assert code == 4 and crashes == "3"
+    assert calls.count("launch") == 2 and calls[-1] == "push EXP-087: third crash, not relaunching"
+
+
+@needs_bash
+def test_watcher_never_relaunches_on_an_unreachable_laptop(tmp_path):
+    code, calls, crashes = _watch(tmp_path, None, rounds=4)
+    assert code == 5 and crashes == "0" and calls == ["push EXP-087: laptop unreachable"]
+
+
+@needs_bash
+def test_watcher_relaunches_after_a_reboot_without_counting_a_crash(tmp_path):
+    code, calls, crashes = _watch(tmp_path, DEAD, rounds=1, boot="boot 2026-12-05 01:00:00")
+    assert calls == ["launch"] and crashes == "0"
+
+
+@needs_bash
+def test_watcher_exits_on_a_verdict(tmp_path):
+    code, calls, _ = _watch(tmp_path, f"True|py 0|ch 0|T 12|S 60|H 8|{BOOT}|chain done",
+                            rounds=2)
+    assert code == 0 and calls == ["push EXP-087: verdict ready"]
+
+
+@needs_bash
+def test_watcher_pushes_a_gate_s_stop_without_relaunching(tmp_path):
+    status = (f"False|py 0|ch 0|T 0|S 0|H 2|{BOOT}|2026-12-06 01:30:00 STOP: Gate S failed "
+              f"(exit 1), the random set is not uniform; see stage_randset.log")
+    code, calls, crashes = _watch(tmp_path, status, rounds=2)
+    assert code == 3 and calls == ["push EXP-087: chain stopped"] and crashes == "0"
+
+
+@needs_bash
+def test_watcher_polls_the_laptop_exp087_checkout(tmp_path):
+    _watch(tmp_path, f"False|py 4|ch 1|T 0|S 0|H 0|{BOOT}|stage train", rounds=1)
+    sent = (tmp_path / "ssh.log").read_text()
+    assert "experiments\\087_two_move_longer\\status087.ps1" in sent
+
+
+def test_status_counts_this_runs_records():
+    """The watcher's status line counts EXP-086's records, or the H/R pattern misses the Gate H
+    (b) records (EXP-086's deferred M8)."""
+    text = (EXP / "status087.ps1").read_text()
+    assert "087_two_move_longer\\outputs" in text and "verdict087.txt" in text
+    assert '"exp087_D_u32000_s*.json"' in text and '"exp087_J4V-*.json"' in text
+    assert '"exp087_Hb_*.json"' in text and "chain087" in text
