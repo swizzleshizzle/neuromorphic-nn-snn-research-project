@@ -1,0 +1,13 @@
+{
+ "cost_guard": 1.5,
+ "deterministic": true,
+ "device": "cpu",
+ "git_commit": "84c302673021e5b4bfc82a2ba0a2fe076851eb16",
+ "launch_ok": true,
+ "n_updates": 100,
+ "processes": 2,
+ "ratio": 0.8032209539838042,
+ "s_per_update_d": 2.6755929684638975,
+ "s_per_update_o": 3.3310796427726745,
+ "seed": 0
+}

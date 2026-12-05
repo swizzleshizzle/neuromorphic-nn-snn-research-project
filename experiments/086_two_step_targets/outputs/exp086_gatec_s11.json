@@ -1,0 +1,14 @@
+{
+ "bad": [],
+ "continued_from": {
+  "experiment": "EXP-085 start",
+  "update": 16000
+ },
+ "device": "cpu",
+ "formula": "85_000_000 + seed * 100_003 + 16000",
+ "git_commit": "84c302673021e5b4bfc82a2ba0a2fe076851eb16",
+ "pass": true,
+ "rebase_seed": 86116033,
+ "seed": 11,
+ "start_update": 16000
+}
