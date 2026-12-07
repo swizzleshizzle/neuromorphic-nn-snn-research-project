@@ -1,0 +1,13 @@
+{
+ "device": "cpu",
+ "git_commit": "38e71e7ba405b914e7a7f3c40b02aff15f87a3e6",
+ "judge": "D24k",
+ "launch_ok": true,
+ "n_states": 20,
+ "s_per_state": 8.89,
+ "sampler_deterministic": true,
+ "seed": 0,
+ "sha_fresh": "f65958f007f0f5a42edcd12463d56008286a529e2512208abc1c6d4976bf369f",
+ "sha_record": "f65958f007f0f5a42edcd12463d56008286a529e2512208abc1c6d4976bf369f",
+ "wall_s": 177.8
+}
