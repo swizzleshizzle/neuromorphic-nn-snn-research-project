@@ -1199,3 +1199,193 @@ def test_reported_block_has_the_seen_unseen_split_of_exp087s_random_cubes(tmp_pa
     assert "D40k seen by 40,000" in text and "never seen by 40,000" in text
     assert "U by distance" in text and "K by distance" in text
     assert "D36k - D32k d11" in text and "coverage" in text
+
+
+# ---------------------------------------------------------------- Task 6: chain and watcher
+
+import re  # noqa: E402
+
+# Windows has a bash (Git) that cannot run the Linux stubs; the watcher only runs on the VPS,
+# and the laptop's check stage runs this file (EXP-087's first launch stopped on this, 38e71e7).
+_NO_BASH = sys.platform == "win32" or shutil.which("bash") is None
+needs_bash = pytest.mark.skipif(_NO_BASH, reason="the watcher is a VPS bash script")
+
+
+def _chain():
+    return (EXP / "chain088.ps1").read_text()
+
+
+def _block(text, start, end):
+    return text[text.index(f'"{start}" {{'):text.index(f'"{end}" {{')]
+
+
+def test_chain_has_every_stage_in_spec_order():
+    """A stage missing or out of order: training before Gate R, the sets or the pre-flight; the
+    search before Gate V at 40,000; Gate R (search) after training."""
+    text = _chain()
+    order = re.search(r'\$order = @\(([^)]*)\)', text).group(1)
+    assert [s.strip().strip('"') for s in order.split(",")] == [
+        "check", "gatec", "gater", "sets", "preflight", "gaters", "train", "gatev", "search",
+        "gateha", "gatehb", "aggregate"]
+    stages = re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text)
+    assert [(s, f) for s, f, _ in stages] == [
+        ("gater", "gater.py"), ("preflight", "preflight.py"), ("gaters", "gater.py"),
+        ("train", "train.py"), ("search", "evaluate.py"), ("gateha", "gateh.py"),
+        ("gatehb", "gateh.py")]
+    inline = re.findall(r'Inline "(\w+)" "([\w.]+)"', text)
+    assert inline == [("gatec", "gatec.py"), ("sets", "sets.py"), ("gatev", "gatev.py")]
+    assert '"gater" "gater.py" @("--part", "train"' in text
+    assert '"gaters" "gater.py" @("--part", "search"' in text
+
+
+def test_chain_runs_on_the_laptop_cpu_with_4_4_and_12_workers():
+    text = _chain()
+    assert "cuda" not in text.lower()
+    assert "C:\\Users\\mlgbr\\Desktop\\Projects\\neuromorphic-nn-snn-research-project" in text
+    for s, f, argv in re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text):
+        assert '"--device", "cpu"' in argv, s
+    assert '"train" "train.py" @("--device", "cpu", "--workers", "4")' in text
+    assert '"search" "evaluate.py" @("--device", "cpu", "--workers", "12")' in text
+    assert 'Inline "sets" "sets.py" @("--workers", "4"' in text
+    assert "test_exp088.py" in text and "verdict088.txt" in text and "chain088.log" in text
+
+
+def test_inline_returns_only_the_exit_code():
+    """A PowerShell function returns all uncaptured output: an unsilenced Say inside Inline
+    turns the caller's exit code into an array and every voiding gate reads as failed."""
+    body = _chain().split("function Inline")[1].split("\n}\n")[0]
+    says = [line for line in body.splitlines() if line.strip().startswith("Say ")]
+    assert says and all(line.rstrip().endswith("| Out-Null") for line in says)
+
+
+def test_check_requires_exp087s_torch_version_and_laptop_files():
+    block = _block(_chain(), "check", "gatec")
+    assert "torch_version" in block and "exp087_J4V-D32k_d11_s0.json" in block
+    assert 'Say "STOP: torch' in block
+    for f in ("'jt.pt'", "'opt.pt'", "'snap_u31751'", "exp087_randset_s"):
+        assert f in block, f
+
+
+def test_a_failed_gate_r_train_stops_the_chain_before_training():
+    block = _block(_chain(), "gater", "sets")
+    assert "exp088_R_D_s" in block and "equal" in block
+    assert 'Say "STOP: Gate R (train) failed' in block and "exit 1" in block
+    assert all(cells.r_train_name(s).startswith("exp088_R_D_s") for s in gater.train_picks())
+
+
+def test_a_nondeterministic_builder_stops_before_training():
+    block = _block(_chain(), "preflight", "train")
+    assert "launch_ok" in block and 'Say "STOP: set builder not deterministic' in block
+
+
+def _deliberate_stops(text):
+    return [m for m in re.findall(r'Say \(?"(STOP: [^"]*)"', text) if "$name" not in m]
+
+
+def test_every_deliberate_stop_reads_as_one_to_the_watcher():
+    stops = _deliberate_stops(_chain())
+    for want in ("STOP: neuromorphic", "STOP: EXP-087", "STOP: torch", "STOP: tests failed",
+                 "STOP: Gate C failed", "STOP: Gate R (train) failed",
+                 "STOP: Gate V or Gate S failed", "STOP: set builder not deterministic",
+                 "STOP: Gate V failed at 40,000", "STOP: the aggregate"):
+        assert any(s.startswith(want) for s in stops), want
+    assert not any(re.search(r"STOP: stage .* failed", s) for s in stops)
+
+
+def test_drivers_have_no_em_dashes_or_backticks_in_strings():
+    for f in sorted(EXP.glob("*")):
+        if f.suffix not in (".py", ".ps1", ".sh"):
+            continue
+        text = f.read_text()
+        assert "\u2014" not in text, f.name
+        if f.suffix == ".ps1":
+            assert not re.search(r'"[^"\n]*`[^"\n]*"', text), f.name
+
+
+def test_the_run_device_is_the_laptop_cpu_everywhere():
+    for f in ("preflight.py", "train.py", "evaluate.py", "gateh.py", "gater.py"):
+        assert 'ap.add_argument("--device", default=cells.DEVICE)' in (EXP / f).read_text(), f
+
+
+def _watch(tmp_path, status, rounds, crashes=0, boot=None):
+    """watch088.sh against a stub ssh answering `status` (None: unreachable) and recording each
+    launch, and a stub push recording each message. State persists in tmp_path."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    log = tmp_path / "calls.log"
+    (bin_ / "ssh").write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{tmp_path / "ssh.log"}"\n'
+        f'case "$*" in *launch088*) echo launch >> "{log}"; exit 0;; esac\n'
+        + ("exit 255\n" if status is None else f"echo '{status}'\n"))
+    (bin_ / "push").write_text(f'#!/usr/bin/env bash\necho "push $1" >> "{log}"\n')
+    for f in ("ssh", "push"):
+        (bin_ / f).chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    if crashes:
+        (state / "crashes").write_text(str(crashes))
+    if boot:
+        (state / "boot").write_text(boot)
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "WATCH088_SLEEP": "0",
+           "WATCH088_ROUNDS": str(rounds), "WATCH088_STATE": str(state),
+           "WATCH088_PUSH": str(bin_ / "push")}
+    r = subprocess.run(["bash", str(EXP / "watch088.sh")], env=env, capture_output=True,
+                       text=True, timeout=60)
+    calls = log.read_text().split("\n") if log.exists() else []
+    crashes = (state / "crashes").read_text().strip() if (state / "crashes").exists() else "0"
+    return r.returncode, [c for c in calls if c], crashes
+
+
+BOOT = "boot 2026-12-09 01:00:00"
+DEAD = f"False|py 0|ch 0|T 3|S 0|H 0|{BOOT}|2026-12-09 02:00:00 STOP: stage train failed"
+
+
+@needs_bash
+def test_watcher_relaunches_a_crashed_chain_and_stops_after_three(tmp_path):
+    code, calls, crashes = _watch(tmp_path, DEAD, rounds=5)
+    assert code == 4 and crashes == "3"
+    assert calls.count("launch") == 2 and calls[-1] == "push EXP-088: third crash, not relaunching"
+
+
+@needs_bash
+def test_watcher_never_relaunches_on_an_unreachable_laptop(tmp_path):
+    code, calls, crashes = _watch(tmp_path, None, rounds=4)
+    assert code == 5 and crashes == "0" and calls == ["push EXP-088: laptop unreachable"]
+
+
+@needs_bash
+def test_watcher_relaunches_after_a_reboot_without_counting_a_crash(tmp_path):
+    code, calls, crashes = _watch(tmp_path, DEAD, rounds=1, boot="boot 2026-12-08 01:00:00")
+    assert calls == ["launch"] and crashes == "0"
+
+
+@needs_bash
+def test_watcher_exits_on_a_verdict(tmp_path):
+    code, calls, _ = _watch(tmp_path, f"True|py 0|ch 0|T 12|S 84|H 8|{BOOT}|chain done",
+                            rounds=2)
+    assert code == 0 and calls == ["push EXP-088: verdict ready"]
+
+
+@needs_bash
+def test_watcher_pushes_a_gate_v_stop_without_relaunching(tmp_path):
+    status = (f"False|py 0|ch 0|T 12|S 0|H 2|{BOOT}|2026-12-09 01:30:00 STOP: Gate V failed "
+              f"at 40,000, training is not the replayed stream; see stage_gatev.log")
+    code, calls, crashes = _watch(tmp_path, status, rounds=2)
+    assert code == 3 and calls == ["push EXP-088: chain stopped"] and crashes == "0"
+
+
+@needs_bash
+def test_watcher_polls_the_laptop_exp088_checkout(tmp_path):
+    _watch(tmp_path, f"False|py 4|ch 1|T 0|S 0|H 0|{BOOT}|stage train", rounds=1)
+    sent = (tmp_path / "ssh.log").read_text()
+    assert "experiments\\088_two_move_40k\\status088.ps1" in sent
+
+
+def test_status_counts_this_runs_records():
+    text = (EXP / "status088.ps1").read_text()
+    assert "088_two_move_40k\\outputs" in text and "verdict088.txt" in text
+    assert '"exp088_D_u40000_s*.json"' in text and '"exp088_J4V-*.json"' in text
+    assert '"exp088_Hb_*.json"' in text and "chain088" in text
+    assert "087" not in text
