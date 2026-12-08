@@ -29,7 +29,9 @@ def _load(name, path):
 
 
 # One module instance for every EXP-088 driver, so a monkeypatched constant reaches them all.
-evaluate = _load("exp088_evaluate", EXP / "evaluate.py")
+preflight = _load("exp088_preflight", EXP / "preflight.py")
+gatev, gateh, gater = preflight.gatev, preflight.gateh, preflight.gater
+evaluate = gater.evaluate
 train = evaluate.train
 gatec = train.gatec
 sets = gatec.sets_mod
@@ -754,3 +756,161 @@ def test_train_workers_run_each_seed_in_a_spawned_process(tmp_path):
     r = _driver(tmp_path, "train.py", "--workers", "2")
     assert "12 seeds, 2 workers" in r.stdout
     assert r.returncode != 0 and "Pickl" not in r.stderr, r.stderr[-2000:]
+
+
+# ---------------------------------------------------------------- Task 4: Gates R, H, V40, pre-flight
+
+
+def test_picks_are_fixed_and_distinct():
+    """A pick that moves between runs, or a gate that replays one seed twice."""
+    assert gater.train_picks() == GATE_R_TRAIN
+    assert gater.search_picks() == GATE_R_SEARCH
+    assert gateh.search_picks() == GATE_H_SEARCH
+    assert gateh.train_picks() == GATE_H_TRAIN
+    for picks in (GATE_R_TRAIN, GATE_H_TRAIN, [s for _, s in GATE_R_SEARCH],
+                  [s for _, s in GATE_H_SEARCH]):
+        assert len(set(picks)) == 2
+
+
+# Computed once from random.Random(88 + k).sample(range(12), 2) on 2026-12-08 and pinned.
+GATE_R_TRAIN = [3, 1]
+GATE_R_SEARCH = [("d11", 1), ("rand", 9)]
+GATE_H_SEARCH = [("d11", 6), ("U", 3)]
+GATE_H_TRAIN = [1, 9]
+
+
+class _J:
+    def __init__(self, v):
+        self.v = v
+
+    def state_dict(self):
+        return {"w": torch.tensor([self.v])}
+
+
+@pytest.mark.parametrize("v,want", [(1.0, True), (2.0, False)])
+def test_gate_r_train_replays_exp087s_snapshot_to_32000(tmp_path, monkeypatch, v, want):
+    """Gate R (train) replays the wrong snapshot, to the wrong update, with one-move targets or
+    another batch, or reports a replay that differs as equal."""
+    e87 = tmp_path / "e87"
+    for s in gater.train_picks():
+        snap = c87.snap_dir(s, e87)
+        snap.mkdir(parents=True)
+        (snap / "state.json").write_text(json.dumps({"update": 31751, "seed": s}))
+        torch.save({"w": torch.tensor([1.0])}, c87.ckpt_dir(s, e87) / "judge.pt")
+    monkeypatch.setattr(gatec, "sets", lambda s: (set(), ["p"], None))
+    seen = []
+
+    def fake_train_to(ck, seed, device, n, **k):
+        seen.append((json.loads((Path(ck) / "state.json").read_text())["seed"], n,
+                     k["target_depth"], k["batch"]))
+        return _J(v), {}
+    monkeypatch.setattr(gater.t86, "train_to", fake_train_to)
+    gater.run_train("cpu", tmp_path / "out", e87_out=e87)
+    assert seen == [(s, 32000, 2, 222) for s in GATE_R_TRAIN]
+    for s in GATE_R_TRAIN:
+        assert json.loads((tmp_path / "out" / cells.r_train_name(s)).read_text())["equal"] is want
+
+
+def test_gate_r_search_replays_d32k_into_its_own_records(tmp_path, monkeypatch):
+    """Gate R (search) overwrites EXP-087's tracked records, evaluates another judge, or runs
+    without the record it must match."""
+    e87 = tmp_path / "e87"
+    e87.mkdir()
+    seen = []
+    monkeypatch.setattr(evaluate, "run_fixed", lambda judge, d, s, device, out, name, root:
+                        seen.append(("fixed", judge, d, s, name, root)))
+    monkeypatch.setattr(evaluate, "run_set", lambda judge, kind, s, device, out, name, root:
+                        seen.append(("set", judge, kind, s, name, root)))
+    with pytest.raises(SystemExit, match="missing"):
+        gater.run_search("cpu", tmp_path / "out", e87_out=e87)
+    (s1, s2) = [s for _, s in GATE_R_SEARCH]
+    (e87 / c87.search_name("D32k", 11, s1)).write_text("{}")
+    (e87 / c87.random_name("D32k", s2)).write_text("{}")
+    gater.run_search("cpu", tmp_path / "out", e87_out=e87)
+    root = c87.arm_root(e87)
+    assert seen == [("fixed", "D32k", 11, s1, cells.r_search_name("d11", s1), root),
+                    ("set", "D32k", "rand", s2, cells.r_search_name("rand", s2), root)]
+
+
+def test_same_cell_ignores_labels_but_not_results():
+    a = {"arm": "J4V-D32k", "solved": 60, "wall_s": 1, "git_commit": "x", "set": "random"}
+    assert gater.same_cell(a, {**a, "wall_s": 9, "git_commit": "y"})
+    assert not gater.same_cell(a, {**a, "solved": 61})
+    assert not gater.same_cell(a, {**a, "per_state_steps": [1]})
+
+
+def test_gate_h_a_replays_one_d11_and_one_u_cell(tmp_path, monkeypatch):
+    """Gate H (a) replays a cell that was never run, the wrong set, or writes over the run's own
+    record."""
+    seen = []
+    monkeypatch.setattr(evaluate, "run_fixed", lambda judge, d, s, device, out, name:
+                        seen.append(("fixed", judge, d, s, name)))
+    monkeypatch.setattr(evaluate, "run_set", lambda judge, kind, s, device, out, name:
+                        seen.append(("set", judge, kind, s, name)))
+    with pytest.raises(SystemExit, match="missing"):
+        gateh.run_a("cpu", tmp_path)
+    (s1, s2) = [s for _, s in GATE_H_SEARCH]
+    (tmp_path / cells.search_name("D40k", 11, s1)).write_text("{}")
+    (tmp_path / cells.set_cell_name("D40k", "U", s2)).write_text("{}")
+    gateh.run_a("cpu", tmp_path)
+    assert seen == [("fixed", "D40k", 11, s1, cells.h_search_name("d11", s1)),
+                    ("set", "D40k", "U", s2, cells.h_search_name("U", s2))]
+
+
+@pytest.mark.parametrize("v,want", [(1.0, True), (2.0, False)])
+def test_gate_h_b_replays_from_39751_to_40000(tmp_path, monkeypatch, v, want):
+    for s in gateh.train_picks():
+        snap = cells.snap_dir(s, tmp_path)
+        snap.mkdir(parents=True)
+        (snap / "state.json").write_text(json.dumps({"update": cells.SNAP_UPDATE}))
+        torch.save({"w": torch.tensor([1.0])}, cells.ckpt_dir(s, tmp_path) / "judge.pt")
+    monkeypatch.setattr(gatec, "sets", lambda s: (set(), ["p"], None))
+    seen = []
+
+    def fake_train_to(ck, seed, device, n, **k):
+        seen.append((json.loads((Path(ck) / "state.json").read_text())["update"], n,
+                     k["target_depth"], k["batch"]))
+        return _J(v), {}
+    monkeypatch.setattr(gateh.t86, "train_to", fake_train_to)
+    gateh.run_b("cpu", tmp_path)
+    assert seen == [(39751, 40000, 2, 222)] * 2
+    for s in gateh.train_picks():
+        assert json.loads((tmp_path / cells.h_train_name(s)).read_text())["equal"] is want
+
+
+def _v40_world(out, bad_seed=None, update=40000):
+    for s in cells.SEEDS:
+        ck = cells.ckpt_dir(s, out)
+        ck.mkdir(parents=True, exist_ok=True)
+        rs = [3, [s, 1, 2], None]
+        (out / cells.sets_name(s)).write_text(json.dumps({"replay_state_u40000": rs}))
+        got = [3, [s, 1, 9], None] if s == bad_seed else rs
+        (ck / "state.json").write_text(json.dumps({"update": update, "random_state": got}))
+
+
+def test_gate_v_40000_passes_on_equal(tmp_path):
+    _v40_world(tmp_path)
+    r = gatev.check(tmp_path)
+    assert r["pass"] is True and json.loads((tmp_path / cells.GATE_V40_NAME).read_text()) == r
+
+
+def test_gate_v_40000_fails_on_a_different_random_state(tmp_path):
+    """Training drifted from the replay the sets came from, and the never-seen claim stands."""
+    _v40_world(tmp_path, bad_seed=5)
+    r = gatev.check(tmp_path)
+    assert r["pass"] is False and r["per_seed"]["5"] is False and r["per_seed"]["4"] is True
+
+
+def test_gate_v_40000_fails_on_an_unfinished_arm(tmp_path):
+    _v40_world(tmp_path, update=39751)
+    assert gatev.check(tmp_path)["pass"] is False
+
+
+@pytest.mark.parametrize("fresh,ok", [("a:b", True), ("a:c", False)])
+def test_preflight_flags_a_nondeterministic_build(tmp_path, fresh, ok):
+    """A builder that draws other sets in a fresh process (the laptop's search would run other
+    cubes than the record names) does not stop the launch."""
+    (tmp_path / cells.sets_name(0)).write_text(json.dumps({"sha256": {"U": "a", "K": "b"}}))
+    r = preflight.run("cpu", tmp_path, sha_fn=lambda seed: fresh)
+    assert r["builder_deterministic"] is ok and r["launch_ok"] is ok
+    assert json.loads((tmp_path / cells.PREFLIGHT_NAME).read_text()) == r
