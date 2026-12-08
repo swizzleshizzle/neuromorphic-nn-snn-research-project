@@ -28,7 +28,10 @@ def _load(name, path):
     return mod
 
 
-sets = _load("exp088_sets", EXP / "sets.py")
+# One module instance for every EXP-088 driver, so a monkeypatched constant reaches them all.
+train = _load("exp088_train", EXP / "train.py")
+gatec = train.gatec
+sets = gatec.sets_mod
 cells = sets.cells
 c87 = cells.c87
 t75tests = _load("test_exp075_helpers_88", REPO / "tests" / "experiments" / "test_exp075.py")
@@ -361,3 +364,216 @@ def test_sets_sha_is_identical_in_a_fresh_process():
     got = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          check=True, env={**__import__("os").environ, "PYTHONHASHSEED": "7"})
     assert got.stdout.strip().splitlines()[-1] == here
+
+
+# ---------------------------------------------------------------- Task 2: Gate C and training legs
+
+import hashlib  # noqa: E402
+
+t86 = train.t86
+assert gatec.cells is cells and train.cells is cells
+
+START = 2
+TBATCH = 4
+CKPT = ("judge.pt", "jt.pt", "opt.pt", "state.json")
+
+
+def _sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _tree(root: Path) -> dict:
+    return {str(p.relative_to(root)): _sha(p) for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def fake_measure(judge, probe, distance, seed):
+    """Stands in for Gate L (which needs the full BFS table): a number every weight moves."""
+    return {"margin": sum(float(p.detach().double().sum()) for p in judge.parameters())}
+
+
+def _git(repo, *args):
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """A git repo holding a fake EXP-087 out dir with arm D for SEED at update START (two-move
+    targets), judge.pt and state.json committed as 33c7570 commits them; a fake laptop EXP-075
+    root with the seed's encoder; an empty EXP-088 out dir. O's ramp sits before START."""
+    monkeypatch.setattr(cells, "START", START)
+    # The schedule train_to uses is EXP-086's train module's own c85.
+    monkeypatch.setattr(t86.cells.c85, "START", 0)
+    monkeypatch.setattr(t86.cells.c85, "RAMP_END", 1)
+    monkeypatch.setattr(gatec, "sets", lambda seed: (set(), _probe(), None))
+    monkeypatch.setattr(gatec, "measure", fake_measure)
+    src = tmp_path / "laptop"
+    t75tests._fake_encoder(src, "X", SEED)
+    judge = cells.c75.make_judge(SEED, "X", src)
+    repo = tmp_path / "repo"
+    e87 = repo / "e87"
+    ck = c87.ckpt_dir(SEED, e87)
+    vi.train_judge(judge, t86.t75.VI_ARM, n_updates=START, batch=TBATCH, max_len=14,
+                   n_actions=N_ACTIONS, exclude=set(), probe=_probe(), seed=SEED, sync_every=1,
+                   probe_every=1, draws=1, ckpt_dir=ck, log=lambda m: None, target_depth=2)
+    _git(repo, "init", "-q")
+    _git(repo, "add", str(ck / "judge.pt"), str(ck / "state.json"))
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+    return src, e87, tmp_path / "out", repo
+
+
+def _gc(world):
+    src, e87, out, repo = world
+    return gatec.gate_c(SEED, e87, out, repo=repo)
+
+
+def test_gate_c_copies_exp087s_final_d_exactly(world):
+    """D40k starts from something other than EXP-087's arm D at 32,000 (all four files)."""
+    rec = _gc(world)
+    _, e87, out, _ = world
+    src, dst = c87.ckpt_dir(SEED, e87), cells.ckpt_dir(SEED, out)
+    for f in CKPT:
+        assert (dst / f).read_bytes() == (src / f).read_bytes(), f
+        assert rec["source_sha256"][f] == _sha(src / f)
+    assert json.loads((dst / "state.json").read_text())["update"] == START
+    assert rec["pass"] is True and gatec.passed(SEED, out)
+    assert rec["continued_from"] == {"experiment": "EXP-087 arm D", "update": START}
+
+
+def test_gate_c_fails_when_the_copy_differs_from_the_commit(world):
+    """A laptop judge.pt that drifted from the tracked one passes a copy-equals-source check;
+    the commit is the reference D32k's records were made with."""
+    p = c87.ckpt_dir(SEED, world[1]) / "judge.pt"
+    p.write_bytes(p.read_bytes() + b"x")
+    with pytest.raises(SystemExit, match="judge.pt: copy differs from the commit"):
+        _gc(world)
+
+
+def test_gate_c_fails_when_the_source_is_not_at_32000(world, monkeypatch):
+    monkeypatch.setattr(cells, "START", START + 1)
+    with pytest.raises(SystemExit, match="GATE C FAILED"):
+        _gc(world)
+    assert not gatec.passed(SEED, world[2])
+
+
+@pytest.mark.parametrize("missing", CKPT)
+def test_gate_c_fails_when_a_source_file_is_missing(world, missing):
+    """A seed with no target network or optimizer on the laptop starts D40k half-fresh."""
+    (c87.ckpt_dir(SEED, world[1]) / missing).unlink()
+    with pytest.raises(SystemExit, match="GATE C FAILED"):
+        _gc(world)
+    assert json.loads((world[2] / cells.gatec_name(SEED)).read_text())["pass"] is False
+
+
+def test_gate_c_never_writes_exp087(world):
+    before = _tree(world[1])
+    _gc(world)
+    assert _tree(world[1]) == before
+
+
+def test_gate_c_keeps_a_started_arm(world):
+    """A relaunched chain resets a seed that has already trained past 32,000."""
+    _gc(world)
+    st = cells.ckpt_dir(SEED, world[2]) / "state.json"
+    s = json.loads(st.read_text())
+    s["update"] = START + 3
+    st.write_text(json.dumps(s))
+    before = st.read_bytes()
+    assert _gc(world)["pass"] is True and st.read_bytes() == before
+
+
+@pytest.fixture
+def tworld(world, monkeypatch):
+    """`world` with Gate C passed, legs shrunk to (3 recorded with the D36k judge, 4 snapshot,
+    5 recorded)."""
+    for k, v in (("LEGS", (3, 4, 5)), ("RECORD_LEGS", (3, 5)), ("SNAP_UPDATE", 4), ("END", 5),
+                 ("MID", 3)):
+        monkeypatch.setattr(cells, k, v)
+    _gc(world)
+    return world
+
+
+def _trun(tworld, **kw):
+    src, _, out, _ = tworld
+    return train.run(SEED, "cpu", out, batch=TBATCH, sync_every=1, probe_every=1, src_root=src,
+                     **kw)
+
+
+def test_legs_record_snapshot_and_d36k_judge(tworld):
+    """A snapshot leg writes a record, a snapshot or the D36k judge is missing, or a record
+    lacks the fields the aggregator checks."""
+    recs = _trun(tworld)
+    out = tworld[2]
+    assert [r["n_updates"] for r in recs] == [3, 5]
+    assert not (out / cells.record_name(4, SEED)).exists()
+    for f in CKPT:
+        assert (cells.snap_dir(SEED, out) / f).exists(), f
+    assert json.loads((cells.snap_dir(SEED, out) / "state.json").read_text())["update"] == 4
+    mid = cells.mid_dir(SEED, out)
+    assert json.loads((mid / "state.json").read_text())["update"] == 3
+    r = recs[-1]
+    assert r["arm"] == "D" and r["target_depth"] == 2 and r["batch"] == TBATCH
+    assert r["max_len_schedule"] == cells.SCHEDULE_LABEL and r["device"] == "cpu"
+    assert r["continued_from"] == {"experiment": "EXP-087 arm D", "update": START}
+    assert (recs[0]["resumed_from"], r["resumed_from"]) == (START, 4)
+    for k in ("s_per_update", "n_exclude", "n_probe", "encoder_drift", "gate_l", "git_commit",
+              "loss_last"):
+        assert k in r, k
+
+
+def test_d36k_judge_is_the_checkpoint_at_36000(tworld):
+    """The D36k copy must be the judge at MID, not the final one."""
+    out = tworld[2]
+    src, e87, _, _ = tworld
+    _trun(tworld)
+    mid = cells.mid_dir(SEED, out)
+    assert (mid / "judge.pt").read_bytes() != (cells.ckpt_dir(SEED, out) / "judge.pt").read_bytes()
+
+
+def test_d36k_snapshot_is_written_before_its_record(tworld, monkeypatch):
+    """A crash between the 36,000 record and the D36k copy would leave a finished leg with no
+    D36k judge to search."""
+    real = train.g81._write_json
+    calls = {"n": 0}
+
+    def boom(path, rec):
+        if Path(path).name == cells.record_name(3, SEED) and calls["n"] == 0:
+            calls["n"] += 1
+            raise RuntimeError("crash")
+        return real(path, rec)
+    monkeypatch.setattr(train.g81, "_write_json", boom)
+    with pytest.raises(RuntimeError):
+        _trun(tworld)
+    mid = cells.mid_dir(SEED, tworld[2])
+    assert json.loads((mid / "state.json").read_text())["update"] == 3
+    recs = _trun(tworld)
+    assert [r["n_updates"] for r in recs] == [3, 5]
+
+
+def test_a_rerun_skips_finished_legs(tworld):
+    _trun(tworld)
+    p = tworld[2] / cells.record_name(5, SEED)
+    before = p.read_bytes()
+    assert _trun(tworld) == [] and p.read_bytes() == before
+
+
+def test_run_continues_from_the_checkpoint(tworld, monkeypatch):
+    """D40k's first leg restarts instead of resuming the copied update-32,000 checkpoint, or a
+    leg runs one-move targets or another batch."""
+    seen = []
+    real = t86.train_to
+
+    def spy(ck, seed, device, n, **k):
+        seen.append((json.loads((Path(ck) / "state.json").read_text())["update"], n,
+                     k["target_depth"], k["batch"]))
+        return real(ck, seed, device, n, **k)
+    monkeypatch.setattr(train.t86, "train_to", spy)
+    monkeypatch.setattr(cells, "BATCH", TBATCH)
+    src, _, out, _ = tworld
+    train.run(SEED, "cpu", out, sync_every=1, probe_every=1, src_root=src)
+    assert seen == [(START, 3, 2, TBATCH), (3, 4, 2, TBATCH), (4, 5, 2, TBATCH)]
+
+
+def test_run_refuses_without_gate_c(world):
+    src, _, out, _ = world
+    with pytest.raises(SystemExit, match="no passing Gate C"):
+        train.run(SEED, "cpu", out, batch=TBATCH, src_root=src)
