@@ -29,7 +29,8 @@ def _load(name, path):
 
 
 # One module instance for every EXP-088 driver, so a monkeypatched constant reaches them all.
-train = _load("exp088_train", EXP / "train.py")
+evaluate = _load("exp088_evaluate", EXP / "evaluate.py")
+train = evaluate.train
 gatec = train.gatec
 sets = gatec.sets_mod
 cells = sets.cells
@@ -577,3 +578,179 @@ def test_run_refuses_without_gate_c(world):
     src, _, out, _ = world
     with pytest.raises(SystemExit, match="no passing Gate C"):
         train.run(SEED, "cpu", out, batch=TBATCH, src_root=src)
+
+
+# ---------------------------------------------------------------- Task 3: search cells
+
+import os  # noqa: E402
+
+import torch  # noqa: E402
+
+assert evaluate.cells is cells
+
+S1 = apply_move(SOLVED, 0)                       # distance 1
+S2 = apply_move(apply_move(SOLVED, 1), 3)        # distance 2
+
+
+def _fake_search(monkeypatch, seen):
+    monkeypatch.setattr(evaluate.e75, "load_judge",
+                        lambda arm, seed, root, required_updates, device: seen.update(
+                            arm=arm, seed=seed, root=root, req=required_updates, dev=device) or "J")
+    monkeypatch.setattr(evaluate.e75, "JudgeCritic", lambda j: ("critic", j))
+    monkeypatch.setattr(evaluate.e75, "load_cell",
+                        lambda d, s: seen.update(cell_depth=d) or ("agent", "head", ["f1", "f2"], 77))
+
+    def fake_eval(agent, head, states, **k):
+        seen.update(states=states, **k)
+        tr = k.get("trace")
+        if tr is not None:
+            for st in states:  # solve the distance-1 states in one move, fail the rest
+                a = next((a for a in range(N_ACTIONS) if apply_move(st, a) == SOLVED), None)
+                tr.append([(a, False, [])] if a is not None else [(0, False, [])] * 3)
+        solved = sum(1 for st in states if st == S1) if tr is not None else 1
+        return {"solved": solved, "n": len(states), "success_rate": solved / len(states),
+                "first_fire_len": {"4": 1}, "optimality": 99.0, "mean_steps": 1.0}
+    monkeypatch.setattr(evaluate, "evaluate_lookahead", fake_eval)
+
+
+def _judge_state(root, seed, update):
+    ck = cells.c75.ckpt_dir(cells.SRC_ARM, seed, root)
+    ck.mkdir(parents=True, exist_ok=True)
+    (ck / "state.json").write_text(json.dumps({"update": update}))
+
+
+def _write_sets(out, seed, u, k, ok=True):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / cells.sets_name(seed)).write_text(json.dumps(
+        {"seed": seed, "pass": ok, "U": [list(s) for s in u], "K": [list(s) for s in k],
+         "distances": {"U": [1] * len(u), "K": [2] * len(k)},
+         "sha256": {"U": sets.sets_sha(u), "K": sets.sets_sha(k)}}))
+
+
+@pytest.fixture
+def e87(tmp_path, monkeypatch):
+    """A fake EXP-087 out dir with seed 3's random set, D32k at 32,000."""
+    root = tmp_path / "e87"
+    root.mkdir()
+    monkeypatch.setattr(cells, "E87_OUT", root)
+    (root / c87.set_name(3)).write_text(json.dumps(
+        {"seed": 3, "states": [list(S1), list(S2), list(S1)], "distances": [1, 2, 1],
+         "sha256": sets.sets_sha([S1, S2, S1])}))
+    _judge_state(c87.arm_root(root), 3, 32000)
+    out = tmp_path / "out"
+    _judge_state(cells.arm_root(out), 3, 40000)
+    _judge_state(cells.mid_root(out), 3, 36000)
+    return root, out
+
+
+def test_fixed_cell_is_exp087s_j4v(e87, monkeypatch):
+    """The fixed-depth cell drifts from EXP-087's J4V or loses a field its records carry."""
+    seen = {}
+    _fake_search(monkeypatch, seen)
+    _, out = e87
+    r = evaluate.run_fixed("D40k", 11, 3, "cpu", out)
+    assert (seen["mode"], seen["k"], seen["k_goal"], seen["no_revisit"]) == ("C", 4, 4, True)
+    assert seen["depth"] == 11 and seen["cell_depth"] == 11
+    assert r["set"] == "fixed" and r["budget"] == 25 and r["judge_updates"] == 40000
+    assert r["arm"] == "J4V-D40k" and r["judge"] == "D40k"
+    on_disk = json.loads((out / cells.search_name("D40k", 11, 3)).read_text())
+    for k in ("depth", "seed", "judge_seed", "k", "k_goal", "mode", "no_revisit", "fired4",
+              "judge_updates", "device", "device_name", "torch_version", "limit_states",
+              "wall_s", "git_commit", "solved", "success_rate"):
+        assert k in on_disk, k
+
+
+def test_judges_read_their_own_roots_and_updates(e87, monkeypatch):
+    """A cell for D36k reads the final judge (or D32k EXP-088's), or accepts another update."""
+    root, out = e87
+    for judge, want, req in (("D40k", cells.arm_root(out), 40000),
+                             ("D36k", cells.mid_root(out), 36000),
+                             ("D32k", c87.arm_root(root), 32000)):
+        seen = {}
+        _fake_search(monkeypatch, seen)
+        evaluate.run_fixed(judge, 11, 3, "cpu", out, name=f"x_{judge}.json")
+        assert (seen["root"], seen["req"], seen["arm"]) == (want, req, cells.SRC_ARM), judge
+
+
+def test_rand_cell_uses_exp087s_set_and_the_31_move_budget(e87, monkeypatch):
+    """A random cell searches another set than EXP-087's, another budget, or another stream."""
+    seen = {}
+    _fake_search(monkeypatch, seen)
+    _, out = e87
+    r = evaluate.run_set("D36k", "rand", 3, "cpu", out)
+    assert seen["depth"] == 14 and seen["cell_depth"] == 9 and seen["states"] == [S1, S2, S1]
+    assert seen["generator"].initial_seed() == 77 and seen["rng_seed"] == 77
+    assert r["set"] == "random" and r["budget"] == 31 and r["depth"] is None
+    assert r["distances"] == [1, 2, 1] and r["set_sha256"] == sets.sets_sha([S1, S2, S1])
+    assert r["per_state_steps"] == [1, None, 1] and r["solved"] == 2
+    assert r["optimality"] == 2 / 2
+    assert (out / cells.set_cell_name("D36k", "rand", 3)).exists()
+
+
+@pytest.mark.parametrize("kind", ["U", "K"])
+def test_u_and_k_cells_use_their_sets_and_record_their_sha(e87, monkeypatch, kind):
+    """A U cell searching K's states (or the reverse), or a record whose sha does not name its
+    set."""
+    seen = {}
+    _fake_search(monkeypatch, seen)
+    _, out = e87
+    _write_sets(out, 3, [S1, S2], [S2, S2, S1])
+    r = evaluate.run_set("D40k", kind, 3, "cpu", out)
+    want = [S1, S2] if kind == "U" else [S2, S2, S1]
+    assert seen["states"] == want and seen["depth"] == 14
+    assert r["set"] == kind and r["budget"] == 31
+    assert r["set_sha256"] == sets.sets_sha(want)
+    assert r["distances"] == ([1, 1] if kind == "U" else [2, 2, 2])
+
+
+def test_u_and_k_cells_refuse_a_sets_record_that_failed(e87, monkeypatch):
+    seen = {}
+    _fake_search(monkeypatch, seen)
+    _, out = e87
+    _write_sets(out, 3, [S1], [S2], ok=False)
+    with pytest.raises(SystemExit, match="failed Gate V or Gate S"):
+        evaluate.run_set("D40k", "U", 3, "cpu", out)
+    assert not (out / cells.set_cell_name("D40k", "U", 3)).exists()
+
+
+def test_set_cell_refuses_an_unknown_kind(e87):
+    with pytest.raises(SystemExit, match="kind"):
+        evaluate.run_set("D40k", "X", 3, "cpu", e87[1])
+
+
+def test_search_pending_is_the_84_cells_long_first_and_skips_finished(tmp_path):
+    """The pool starts the short depth-9 cells first, reruns a finished cell, or schedules a
+    cell the spec does not (D36k on U or K, D32k anywhere)."""
+    (tmp_path / cells.set_cell_name("D40k", "U", 0)).write_text("{}")
+    (tmp_path / cells.search_name("D40k", 9, 5)).write_text("{}")
+    jobs = evaluate.pending(tmp_path)
+    assert len(jobs) == 84 - 2
+    kinds = [j[0] for j in jobs]
+    assert kinds == sorted(kinds, key=["set", "fixed"].index)
+    assert [j[2] for j in jobs if j[0] == "fixed"] == [11] * 24 + [9] * 11
+    want_sets = {("D36k", "rand"), ("D40k", "rand"), ("D40k", "U"), ("D40k", "K")}
+    assert {(j[1], j[2]) for j in jobs if j[0] == "set"} == want_sets
+    want_fixed = {("D36k", 11), ("D40k", 11), ("D40k", 9)}
+    assert {(j[1], j[2]) for j in jobs if j[0] == "fixed"} == want_fixed
+    assert ("set", "D40k", "U", 0) not in jobs and ("fixed", "D40k", 9, 5) not in jobs
+
+
+def _driver(tmp_path, script, *argv):
+    env = {**os.environ, "PYTHONPATH": str(REPO / "src")}
+    return subprocess.run([sys.executable, "-u", str(EXP / script), "--device", "cpu",
+                           "--out-dir", str(tmp_path), *argv], env=env, capture_output=True,
+                          text=True, timeout=240)
+
+
+def test_search_workers_run_each_cell_in_a_spawned_process(tmp_path):
+    """The search pool is not forced to spawn, or a worker cannot pickle its job. With no judges
+    and no sets in the folder, every job fails inside a worker."""
+    r = _driver(tmp_path, "evaluate.py", "--workers", "2")
+    assert "84 cells, 2 workers" in r.stdout
+    assert r.returncode != 0 and "Pickl" not in r.stderr, r.stderr[-2000:]
+
+
+def test_train_workers_run_each_seed_in_a_spawned_process(tmp_path):
+    r = _driver(tmp_path, "train.py", "--workers", "2")
+    assert "12 seeds, 2 workers" in r.stdout
+    assert r.returncode != 0 and "Pickl" not in r.stderr, r.stderr[-2000:]
