@@ -177,7 +177,7 @@ the gate-calibration rule), printed only when no gate voided:
 | Claim 3 mean >= 0.05 with p >= 0.025 | UNRESOLVED (GAP BELOW RESOLUTION) |
 | otherwise | NO SEEN/UNSEEN GAP OF 0.05 |
 
-Unlike EXP-087, **CONFIRMED (SMALL) gets its own row** instead of falling through (my call, from the builder check): this run asks where the gain stops, and a significant gain under 0.03 printed as "saturates" would answer the wrong way. If the guard trips with Claim 1 CONFIRMED (SMALL), the COSTS DEPTH 9 row applies. GENERALISATION is not printed when Gate T fails. Both lines print the D40k U rate beside them. Claim 2 prints its own line and changes neither.
+Unlike EXP-087, **CONFIRMED (SMALL) gets its own row** instead of falling through (my call, from the builder check): this run asks where the gain stops, and a significant gain under 0.03 printed as "saturates" would answer the wrong way. If the guard trips with Claim 1 CONFIRMED (SMALL), the verdict is **TWO-MOVE TRAINING STILL PAYS AT DEPTH 11, COSTS DEPTH 9** (amended 2026-12-08, before any number exists: two rows carry "COSTS DEPTH 9"; a gain that resolves at depth 11, however small, is a gain, so the row that names it applies). GENERALISATION is not printed when Gate T fails. Both lines print the D40k U rate beside them. Claim 2 prints its own line and changes neither.
 
 ## 8. Reported, never confirmations
 
