@@ -35,7 +35,6 @@ c87 = cells.c87
 agg87 = _load("exp087_aggregate", cells.E87 / "aggregate.py")
 agg86, agg85, a80 = agg87.agg86, agg87.agg85, agg87.a80
 one_sided_p, far, overall = a80.one_sided_p, a80.far, a80.overall
-guard_trips = agg85.guard_trips
 _read, _expect, check_one_checkout = agg85._read, agg85._expect, agg85.check_one_checkout
 
 from neuromorphic.envs.cube import SOLVED  # noqa: E402
@@ -45,13 +44,26 @@ CLAIM_ALPHA = a80.CLAIM_ALPHA
 C_MIN = 0.03
 C3_MIN = 0.05
 GATE_T_THRESHOLD = a80.GATE_T_THRESHOLD
+GUARD_DROP = agg85.GUARD_DROP
+# Final review Important 1: a mean of per-seed rate differences whose counts sum exactly to a
+# bar (72 states for 0.03, 120 for 0.05) lands one ULP either side of it in float. The spec's
+# "mean >= bar" and "at or below -0.05" include the bar, so compare with this tolerance (far
+# below the 1/2400 lattice the means live on). Set before any number exists.
+EPS = 1e-12
 
 
 def claim_verdict(diffs, bar) -> tuple[str, float, float]:
     p, m = one_sided_p(diffs), st.mean(diffs)
     if p < CLAIM_ALPHA and m > 0:
-        return ("CONFIRMED" if m >= bar else "CONFIRMED (SMALL)"), p, m
+        return ("CONFIRMED" if m >= bar - EPS else "CONFIRMED (SMALL)"), p, m
     return "REFUTED", p, m
+
+
+def guard_trips(d9_diffs) -> bool:
+    """The depth-9 guard: a mean drop of at least 0.05 (bar included) that a one-sided test for
+    a drop finds. EXP-085's own version compares the float mean without the tolerance."""
+    return (st.mean(d9_diffs) <= GUARD_DROP + EPS
+            and one_sided_p([-d for d in d9_diffs]) < CLAIM_ALPHA)
 
 
 def verdict(c_ok, v_ok, r_ok, s_ok, h_ok, t_ok, c1, p1, m1, guard) -> str:
@@ -75,7 +87,7 @@ def verdict(c_ok, v_ok, r_ok, s_ok, h_ok, t_ok, c1, p1, m1, guard) -> str:
         return "TWO-MOVE TRAINING STILL PAYS AT 40,000"
     if c1 == "CONFIRMED (SMALL)":
         return "TWO-MOVE TRAINING STILL PAYS, BY LESS THAN 0.03"
-    if m1 >= C_MIN and p1 >= CLAIM_ALPHA:
+    if m1 >= C_MIN - EPS and p1 >= CLAIM_ALPHA:
         return "UNRESOLVED (GAIN BELOW RESOLUTION)"
     if guard:
         return "MORE TWO-MOVE TRAINING COSTS DEPTH 9"
@@ -90,7 +102,7 @@ def generalisation(voided, t_ok, c3, p3, m3) -> str | None:
         return "SEEN CUBES EASIER BY 0.05 OR MORE"
     if c3 == "CONFIRMED (SMALL)":
         return "SEEN CUBES EASIER, BY LESS THAN 0.05"
-    if m3 >= C3_MIN and p3 >= CLAIM_ALPHA:
+    if m3 >= C3_MIN - EPS and p3 >= CLAIM_ALPHA:
         return "UNRESOLVED (GAP BELOW RESOLUTION)"
     return "NO SEEN/UNSEEN GAP OF 0.05"
 

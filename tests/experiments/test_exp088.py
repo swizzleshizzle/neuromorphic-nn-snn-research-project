@@ -1389,3 +1389,56 @@ def test_status_counts_this_runs_records():
     assert '"exp088_D_u40000_s*.json"' in text and '"exp088_J4V-*.json"' in text
     assert '"exp088_Hb_*.json"' in text and "chain088" in text
     assert "087" not in text
+
+
+# ---------------------------------------------------------------- Final review fixes
+
+
+def _tie(counts):
+    """Per-seed success-rate differences whose solved counts sum exactly to the bar times 2400,
+    built the way the aggregator builds them (two float rates subtracted)."""
+    return [(c + 80) / 200 - 80 / 200 for c in counts]
+
+
+TIE_003 = [8, 6, 2, 8, 6, 3, 7, 8, 6, 4, 7, 7]          # sums to 72: mean exactly 0.03
+TIE_005 = [11, 7, 11, 8, 7, 10, 10, 10, 19, 12, 8, 7]   # sums to 120: mean exactly 0.05
+
+
+def test_a_mean_exactly_on_the_bar_reads_as_on_the_bar():
+    """Final review Important 1: float means of rate differences land one ULP below a bar the
+    counts reach exactly (0.02999999999999997), so a gain of exactly 0.03 read as SMALL and a
+    non-significant one as SATURATES, against spec section 7's "mean >= 0.03"."""
+    assert sum(TIE_003) == 72 and sum(TIE_005) == 120
+    assert agg.claim_verdict(_tie(TIE_003), agg.C_MIN)[0] == "CONFIRMED"
+    assert agg.claim_verdict(_tie(TIE_005), agg.C3_MIN)[0] == "CONFIRMED"
+    m1 = __import__("statistics").mean(_tie(TIE_003))
+    assert agg.verdict(*(True,) * 6, "REFUTED", 0.2, m1, False) == \
+        "UNRESOLVED (GAIN BELOW RESOLUTION)"
+    m3 = __import__("statistics").mean(_tie(TIE_005))
+    assert agg.generalisation(False, True, "REFUTED", 0.2, m3) == \
+        "UNRESOLVED (GAP BELOW RESOLUTION)"
+
+
+def test_the_guard_trips_at_exactly_minus_005():
+    """The guard's "at or below -0.05" must hold for a drop that sums exactly to it."""
+    drop = [-x for x in _tie(TIE_005)]
+    assert agg.guard_trips(drop) is True
+
+
+def test_seen_is_exactly_what_train_step_receives(tmp_path, monkeypatch):
+    """Final review Important 2: the seen set must equal the batches train_judge hands to
+    train_step, recorded from inside the real training loop, so a src change that augments or
+    reshapes the batch breaks this test instead of silently changing what U means."""
+    got = []
+    real = vi.train_step
+
+    def rec(judge, jt, opt, states, *a, **k):
+        got.append(list(states))
+        return real(judge, jt, opt, states, *a, **k)
+    monkeypatch.setattr(vi, "train_step", rec)
+    _tiny_run(tmp_path)
+    assert len(got) == 4
+    seen_k, late, _ = sets.replay(SEED, BASE, FULL, (4,), k_by=2, plan=TINY_PLAN)
+    early = {s for b in got[:2] for s in b}
+    assert seen_k == early
+    assert late == {s for b in got[2:] for s in b} - early
