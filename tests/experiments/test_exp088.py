@@ -29,7 +29,8 @@ def _load(name, path):
 
 
 # One module instance for every EXP-088 driver, so a monkeypatched constant reaches them all.
-preflight = _load("exp088_preflight", EXP / "preflight.py")
+agg = _load("exp088_aggregate", EXP / "aggregate.py")
+preflight = agg.preflight
 gatev, gateh, gater = preflight.gatev, preflight.gateh, preflight.gater
 evaluate = gater.evaluate
 train = evaluate.train
@@ -914,3 +915,287 @@ def test_preflight_flags_a_nondeterministic_build(tmp_path, fresh, ok):
     r = preflight.run("cpu", tmp_path, sha_fn=lambda seed: fresh)
     assert r["builder_deterministic"] is ok and r["launch_ok"] is ok
     assert json.loads((tmp_path / cells.PREFLIGHT_NAME).read_text()) == r
+
+
+# ---------------------------------------------------------------- Task 5: aggregator
+
+assert agg.cells is cells
+SEEDS = list(cells.SEEDS)
+COMMIT = "c088"
+QUOTA_DISTANCES = [d for d in cells.SET_DEPTHS for _ in range(cells.QUOTAS[d])]
+
+
+def _e87_rate(name):
+    return json.loads((cells.E87_OUT / name).read_text())["success_rate"]
+
+
+def _steps(k, n=200):
+    """k solved (in 5 steps) then n - k unsolved."""
+    return [5] * k + [None] * (n - k)
+
+
+def _wj(path, rec):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rec))
+
+
+def _cell(judge, seed, solved, **extra):
+    return {"arm": f"J4V-{judge}", "judge": judge, "seed": seed, "judge_seed": seed, "k": 4,
+            "k_goal": 4, "mode": "C", "no_revisit": True,
+            "judge_updates": cells.judge_updates(judge), "device": "cpu", "limit_states": None,
+            "n": 200, "solved": solved, "success_rate": solved / 200, "optimality": 0.9,
+            "mean_steps": 5.0, "goal_fired_frac": 0.5, "wall_s": 100.0,
+            "git_commit": COMMIT, **extra}
+
+
+def _set_cell(judge, kind, seed, solved, states_sha, distances):
+    return _cell(judge, seed, solved, depth=None, set="random" if kind == "rand" else kind,
+                 budget=31, per_state_steps=_steps(solved), distances=distances,
+                 set_sha256=states_sha)
+
+
+def write_world(out, *, d11=0.05, d9=0.0, rand=0.04, gap_k=20, margin=0.40, jitter=True,
+                gate_v=True, v40=True, r_equal=True, h_equal=True, sets_ok=True):
+    """Every EXP-088 record for 12 seeds, against the real tracked EXP-087 records. d11, d9 and
+    rand are D40k's mean gains over D32k; gap_k is K's solved count over U's for D40k. With
+    jitter, the per-seed gains vary by +-1 state so the sign-flip p is not degenerate."""
+    e87 = cells.E87_OUT
+    for s in SEEDS:
+        j = (s % 3 - 1) if jitter else 0
+        _wj(out / cells.gatec_name(s), {"seed": s, "pass": True, "git_commit": COMMIT})
+        u = [(9, "u", s, i) for i in range(200)]
+        k = [(9, "k", s, i) for i in range(200)]
+        rs = [3, [s, 7], None]
+        _wj(out / cells.sets_name(s), {
+            "seed": s, "pass": sets_ok, "gate_v": {f"u{p}": gate_v for p in cells.V_POINTS},
+            "gate_s": {"pass": sets_ok, "bad": []}, "replay_state_u40000": rs,
+            "U": [list(x) for x in u], "K": [list(x) for x in k],
+            "distances": {"U": QUOTA_DISTANCES, "K": QUOTA_DISTANCES},
+            "sha256": {"U": sets.sets_sha(u), "K": sets.sets_sha(k)},
+            "n_seen": {"32000": 1_900_000, "40000": 2_200_000},
+            "unseen_by_distance": {"9": 29000, "10": 255000},
+            "rand_seen": {"32000": [i % 2 == 0 for i in range(200)],
+                          "40000": [i % 3 != 0 for i in range(200)]},
+            "git_commit": COMMIT})
+        _wj(cells.ckpt_dir(s, out) / "state.json",
+            {"update": 40000, "random_state": rs if v40 else [3, [s, 8], None]})
+        base = json.loads((e87 / c87.record_name(32000, s)).read_text())
+        for upd in cells.RECORD_LEGS:
+            gl = {**base["gate_l"], "margin": margin}
+            _wj(out / cells.record_name(upd, s), {
+                **base, "n_updates": upd, "gate_l": gl, "git_commit": COMMIT,
+                "continued_from": {"experiment": "EXP-087 arm D", "update": 32000}})
+        for judge, depth, gain in (("D40k", 11, d11), ("D40k", 9, d9), ("D36k", 11, d11 / 2)):
+            ref = round(_e87_rate(c87.search_name("D32k", depth, s)) * 200)
+            n = min(200, max(0, ref + round(gain * 200) + j))
+            _wj(out / cells.search_name(judge, depth, s),
+                _cell(judge, s, n, depth=depth, set="fixed", budget=2 * depth + 3))
+        rset = json.loads((e87 / c87.set_name(s)).read_text())
+        ref = round(_e87_rate(c87.random_name("D32k", s)) * 200)
+        for judge, gain in (("D40k", rand), ("D36k", rand / 2)):
+            n = min(200, max(0, ref + round(gain * 200) + j))
+            _wj(out / cells.set_cell_name(judge, "rand", s),
+                _set_cell(judge, "rand", s, n, rset["sha256"], rset["distances"]))
+        _wj(out / cells.set_cell_name("D40k", "U", s),
+            _set_cell("D40k", "U", s, 80, sets.sets_sha(u), QUOTA_DISTANCES))
+        _wj(out / cells.set_cell_name("D40k", "K", s),
+            _set_cell("D40k", "K", s, 80 + gap_k + j, sets.sets_sha(k), QUOTA_DISTANCES))
+    for s in gater.train_picks():
+        _wj(out / cells.r_train_name(s), {"arm": "D", "seed": s, "device": "cpu",
+                                          "equal": r_equal, "git_commit": COMMIT})
+    for kind, s in gater.search_picks():
+        src = json.loads((e87 / gater.source_name(kind, s)).read_text())
+        _wj(out / cells.r_search_name(kind, s), {**src, "git_commit": COMMIT, "wall_s": 1.0})
+    for kind, s in gateh.search_picks():
+        src = json.loads((out / gateh.source_name(kind, s)).read_text())
+        if not h_equal:
+            src = {**src, "solved": src["solved"] + 1}
+        _wj(out / cells.h_search_name(kind, s), src)
+    for s in gateh.train_picks():
+        _wj(out / cells.h_train_name(s), {"arm": "D", "seed": s, "device": "cpu", "equal": True,
+                                          "git_commit": COMMIT})
+    _wj(out / cells.PREFLIGHT_NAME, {"launch_ok": True, "builder_deterministic": True,
+                                      "git_commit": COMMIT})
+    return out
+
+
+def _run(tmp_path, **kw):
+    return agg.run_all(write_world(tmp_path / "out", **kw))
+
+
+V = "VERDICT: "
+
+
+def test_verdict_has_every_row_of_spec_section_7():
+    """A label drifted from the spec's table, or a row is missing (spec amended 2026-12-08:
+    CONFIRMED (SMALL) with the guard tripped is STILL PAYS AT DEPTH 11, COSTS DEPTH 9)."""
+    ok = (True,) * 6
+    f = agg.verdict
+    assert f(False, *ok[1:], "CONFIRMED", 0.0, 0.1, False) == "VOID"
+    assert f(True, False, *ok[2:], "CONFIRMED", 0.0, 0.1, False) == \
+        "VOID (REPLAY NOT THE TRAINING STREAM)"
+    assert f(True, True, False, *ok[3:], "CONFIRMED", 0.0, 0.1, False) == \
+        "VOID (REFERENCE NOT REPRODUCED)"
+    assert f(True, True, True, False, True, True, "CONFIRMED", 0.0, 0.1, False) == \
+        "VOID (SETS WRONG)"
+    assert f(True, True, True, True, False, True, "CONFIRMED", 0.0, 0.1, False) == \
+        "VOID (NOT REPRODUCIBLE)"
+    assert f(*ok[:5], False, "CONFIRMED", 0.0, 0.1, False) == "UNRESOLVED (ARM UNTRAINED)"
+    assert f(*ok, "CONFIRMED", 0.0, 0.1, True) == \
+        "TWO-MOVE TRAINING STILL PAYS AT DEPTH 11, COSTS DEPTH 9"
+    assert f(*ok, "CONFIRMED (SMALL)", 0.0, 0.02, True) == \
+        "TWO-MOVE TRAINING STILL PAYS AT DEPTH 11, COSTS DEPTH 9"
+    assert f(*ok, "CONFIRMED", 0.0, 0.1, False) == "TWO-MOVE TRAINING STILL PAYS AT 40,000"
+    assert f(*ok, "CONFIRMED (SMALL)", 0.0, 0.02, False) == \
+        "TWO-MOVE TRAINING STILL PAYS, BY LESS THAN 0.03"
+    assert f(*ok, "REFUTED", 0.2, 0.03, False) == "UNRESOLVED (GAIN BELOW RESOLUTION)"
+    assert f(*ok, "REFUTED", 0.2, 0.03, True) == "UNRESOLVED (GAIN BELOW RESOLUTION)"
+    assert f(*ok, "REFUTED", 0.2, 0.01, True) == "MORE TWO-MOVE TRAINING COSTS DEPTH 9"
+    assert f(*ok, "REFUTED", 0.9, -0.01, False) == "TWO-MOVE GAIN SATURATES BY 32,000"
+
+
+def test_generalisation_has_every_row_and_is_absent_when_voided_or_untrained():
+    g = agg.generalisation
+    assert g(False, True, "CONFIRMED", 0.0, 0.06) == "SEEN CUBES EASIER BY 0.05 OR MORE"
+    assert g(False, True, "CONFIRMED (SMALL)", 0.0, 0.04) == "SEEN CUBES EASIER, BY LESS THAN 0.05"
+    assert g(False, True, "REFUTED", 0.1, 0.05) == "UNRESOLVED (GAP BELOW RESOLUTION)"
+    assert g(False, True, "REFUTED", 0.5, 0.01) == "NO SEEN/UNSEEN GAP OF 0.05"
+    assert g(True, True, "CONFIRMED", 0.0, 0.06) is None
+    assert g(False, False, "CONFIRMED", 0.0, 0.06) is None
+
+
+def test_claim_verdict_uses_its_bar():
+    """Claim 3's bar is 0.05, Claims 1 and 2's 0.03."""
+    d = [0.04] * 12
+    assert agg.claim_verdict(d, 0.03)[0] == "CONFIRMED"
+    assert agg.claim_verdict(d, 0.05)[0] == "CONFIRMED (SMALL)"
+    assert agg.claim_verdict([-0.04] * 12, 0.03)[0] == "REFUTED"
+
+
+def test_a_clean_world_reads_still_pays(tmp_path):
+    r = _run(tmp_path)
+    assert r["verdict"] == "TWO-MOVE TRAINING STILL PAYS AT 40,000"
+    assert r["generalisation"] == "SEEN CUBES EASIER BY 0.05 OR MORE"
+    assert any(l.startswith(V + r["verdict"]) for l in r["lines"])
+
+
+def test_claim_1_reads_d32k_from_exp087(tmp_path):
+    """D32k at depth 11 must come from EXP-087's tracked records: a reversed gain refutes."""
+    r = _run(tmp_path, d11=-0.05)
+    assert r["claims"]["1"][0] == "REFUTED" and r["claims"]["1"][2] < -0.04
+    assert r["verdict"] == "TWO-MOVE GAIN SATURATES BY 32,000"
+
+
+def test_claim_3_is_k_minus_u_for_d40k_with_bar_005(tmp_path):
+    assert _run(tmp_path, gap_k=8)["generalisation"] == "SEEN CUBES EASIER, BY LESS THAN 0.05"
+    assert _run(tmp_path / "b", gap_k=-10)["generalisation"] == "NO SEEN/UNSEEN GAP OF 0.05"
+
+
+def test_claims_2_and_3_never_change_the_main_verdict(tmp_path):
+    r = _run(tmp_path, d11=0.0, rand=0.1, gap_k=40)
+    assert r["claims"]["2"][0] == "CONFIRMED"
+    assert r["verdict"] == "TWO-MOVE GAIN SATURATES BY 32,000"
+
+
+def test_the_guard_trips_on_a_depth_9_drop(tmp_path):
+    r = _run(tmp_path, d9=-0.08)
+    assert r["verdict"] == "TWO-MOVE TRAINING STILL PAYS AT DEPTH 11, COSTS DEPTH 9"
+
+
+@pytest.mark.parametrize("kw", [{"gate_v": False}, {"v40": False}])
+def test_a_failed_gate_v_voids(tmp_path, kw):
+    """Gate V failing before training, or the 40,000 random state differing from the replay."""
+    r = _run(tmp_path, **kw)
+    assert r["verdict"] == "VOID (REPLAY NOT THE TRAINING STREAM)" and r["generalisation"] is None
+
+
+@pytest.mark.parametrize("how", ["sets_fail", "quota", "overlap", "u_sha", "rand_sha"])
+def test_a_failed_gate_s_voids(tmp_path, how):
+    out = write_world(tmp_path / "out", sets_ok=how != "sets_fail")
+    p = out / cells.sets_name(4)
+    rec = json.loads(p.read_text())
+    if how == "quota":
+        rec["distances"]["U"] = [10] + rec["distances"]["U"][1:]
+    elif how == "overlap":
+        rec["K"][0] = rec["U"][0]
+        rec["sha256"]["K"] = sets.sets_sha([tuple(x) for x in rec["K"]])
+        q = out / cells.set_cell_name("D40k", "K", 4)  # the K cell searched the tampered set
+        q.write_text(json.dumps({**json.loads(q.read_text()), "set_sha256": rec["sha256"]["K"]}))
+    p.write_text(json.dumps(rec))
+    if how == "u_sha":
+        q = out / cells.set_cell_name("D40k", "U", 4)
+        c = json.loads(q.read_text())
+        q.write_text(json.dumps({**c, "set_sha256": "x"}))
+    if how == "rand_sha":
+        q = out / cells.set_cell_name("D36k", "rand", 4)
+        c = json.loads(q.read_text())
+        q.write_text(json.dumps({**c, "set_sha256": "x"}))
+    assert agg.run_all(out)["verdict"] == "VOID (SETS WRONG)"
+
+
+def test_a_gate_r_mismatch_voids(tmp_path):
+    assert _run(tmp_path, r_equal=False)["verdict"] == "VOID (REFERENCE NOT REPRODUCED)"
+
+
+def test_a_gate_r_search_mismatch_voids(tmp_path):
+    out = write_world(tmp_path / "out")
+    kind, s = gater.search_picks()[1]
+    p = out / cells.r_search_name(kind, s)
+    p.write_text(json.dumps({**json.loads(p.read_text()), "per_state_steps": [None] * 200}))
+    assert agg.run_all(out)["verdict"] == "VOID (REFERENCE NOT REPRODUCED)"
+
+
+def test_a_gate_h_mismatch_voids(tmp_path):
+    assert _run(tmp_path, h_equal=False)["verdict"] == "VOID (NOT REPRODUCIBLE)"
+
+
+def test_untrained_d40k_is_unresolved(tmp_path):
+    r = _run(tmp_path, margin=0.10)
+    assert r["verdict"] == "UNRESOLVED (ARM UNTRAINED)" and r["generalisation"] is None
+
+
+def test_a_failed_gate_c_is_void(tmp_path):
+    out = write_world(tmp_path / "out")
+    _wj(out / cells.gatec_name(3), {"seed": 3, "pass": False, "git_commit": COMMIT})
+    assert agg.run_all(out)["verdict"] == "VOID"
+
+
+@pytest.mark.parametrize("name,field,bad", [
+    (lambda: cells.set_cell_name("D40k", "U", 2), "budget", 25),
+    (lambda: cells.set_cell_name("D40k", "K", 2), "set", "U"),
+    (lambda: cells.search_name("D36k", 11, 2), "judge_updates", 40000),
+    (lambda: cells.record_name(40000, 2), "batch", 1000),
+    (lambda: cells.record_name(36000, 2), "n_updates", 40000),
+])
+def test_a_record_that_is_not_the_registered_cell_is_refused(tmp_path, name, field, bad):
+    out = write_world(tmp_path / "out")
+    p = out / name()
+    p.write_text(json.dumps({**json.loads(p.read_text()), field: bad}))
+    with pytest.raises(SystemExit, match=field):
+        agg.run_all(out)
+
+
+def test_every_exp088_record_must_come_from_one_checkout(tmp_path):
+    out = write_world(tmp_path / "out")
+    p = out / cells.set_cell_name("D40k", "K", 7)
+    p.write_text(json.dumps({**json.loads(p.read_text()), "git_commit": "other"}))
+    with pytest.raises(SystemExit, match="more than one checkout"):
+        agg.run_all(out)
+
+
+def test_reported_block_has_the_seen_unseen_split_of_exp087s_random_cubes(tmp_path):
+    """The split needs D32k's EXP-087 outcomes by rand_seen at 32,000 and D40k's by 40,000."""
+    r = _run(tmp_path)
+    text = "\n".join(r["reported"])
+    e87 = cells.E87_OUT
+    hit = n = 0
+    for s in SEEDS:
+        rec = json.loads((e87 / c87.random_name("D32k", s)).read_text())
+        for i, t in enumerate(rec["per_state_steps"]):
+            if i % 2 == 0:
+                n += 1
+                hit += t is not None
+    assert f"D32k seen by 32,000 {hit / n:.4f} (n {n})" in text
+    assert "D40k seen by 40,000" in text and "never seen by 40,000" in text
+    assert "U by distance" in text and "K by distance" in text
+    assert "D36k - D32k d11" in text and "coverage" in text
