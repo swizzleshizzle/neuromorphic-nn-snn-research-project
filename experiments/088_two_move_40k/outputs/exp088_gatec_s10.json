@@ -1,0 +1,17 @@
+{
+ "bad": [],
+ "continued_from": {
+  "experiment": "EXP-087 arm D",
+  "update": 32000
+ },
+ "device": "cpu",
+ "git_commit": "335f59ffc537d25b34cd8437568e51a44c847698",
+ "pass": true,
+ "seed": 10,
+ "source_sha256": {
+  "jt.pt": "f4324c0813c32c87af1b598946b135f52ff815b8c2cd240a0c3c21d7aa458dab",
+  "judge.pt": "410bf0b2889d9804d37be6e6c420a95c73b1d46630cb50f4cd8e672df447c2e2",
+  "opt.pt": "847e03c3d42782521a28af390903b4431f6ff3c271aa11643d13efacac4fe193",
+  "state.json": "d770da0bc97b592341687ba0ae2f55be8d17bb9f1452e1e00a3c4550f1264e02"
+ }
+}

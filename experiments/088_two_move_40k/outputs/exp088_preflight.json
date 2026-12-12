@@ -1,0 +1,9 @@
+{
+ "builder_deterministic": true,
+ "device": "cpu",
+ "git_commit": "335f59ffc537d25b34cd8437568e51a44c847698",
+ "launch_ok": true,
+ "seed": 0,
+ "sha_fresh": "ef079237c4d08fc74993dbc905b7cc3523df234929d9417d5ce0d1472151b877:764201520155ee8299fbd1aa2a1d495a7a2ce870e4124d0f0df21f5d00c24304",
+ "sha_record": "ef079237c4d08fc74993dbc905b7cc3523df234929d9417d5ce0d1472151b877:764201520155ee8299fbd1aa2a1d495a7a2ce870e4124d0f0df21f5d00c24304"
+}
