@@ -2,7 +2,8 @@
 
 The judge learns from its OWN look-ahead through the simulator: a state's target is one move plus
 the best child's value under a frozen copy of the judge. EXP-086 adds a two-move target, built
-from grandchildren only (`target_depth=2`). No distance table is read here; probe and exclusion
+from grandchildren only (`target_depth=2`), and EXP-089 a three-move one from great-grandchildren
+only (`target_depth=3`). No distance table is read here; probe and exclusion
 lists arrive as plain arguments. Training builds a graph through the spiking encoder in arm A, so
 nothing in this module may route through Brain.step or the look-ahead helpers, which run under
 no_grad.
@@ -157,6 +158,72 @@ def two_move_targets(states, jt, n_actions, generator, draws=1, *, apply_fn=appl
         return torch.tensor(out, dtype=torch.float32, device=dev)
 
 
+
+def three_move_targets(states, jt, n_actions, generator, draws=1, *, apply_fn=apply_move,
+                       goal_fn=is_solved, inverse_fn=inverse_action):
+    """EXP-089's target: min over a of 1 if child c_a is solved, else 1 + min over b of (1 if
+    c_ab is solved, else 1 + min over c of (1 if c_abc is solved else 1 + V'(c_abc))), with no
+    move undoing the one before it. Endpoints equal to a child of s (three quarter turns of one
+    face) are left out: evaluating V' on a child is the d-1 guess the longer target removes. The
+    judge sees 120 great-grandchildren per non-solved state on the 2x2, never a child or
+    grandchild, deduplicated within the state and never across the batch. One batched call per
+    draw. Kept apart from two_move_targets so depth 2 stays byte-identical."""
+    with torch.no_grad():
+        flat, index = [], []  # index[i][a][b]: flat positions of the kept endpoints
+        for s in states:
+            kids = {apply_fn(s, a) for a in range(n_actions)}
+            mine, rows = {}, []
+            for a in range(n_actions):
+                c = apply_fn(s, a)
+                row = []
+                for b in range(n_actions):
+                    if b == inverse_fn(a):
+                        row.append(None)
+                        continue
+                    g = apply_fn(c, b)
+                    cell = []
+                    for d in range(n_actions):
+                        if d == inverse_fn(b):
+                            continue
+                        e = apply_fn(g, d)
+                        if e in kids:
+                            continue
+                        if e not in mine:
+                            mine[e] = len(flat)
+                            flat.append(e)
+                        cell.append(mine[e])
+                    row.append((g, cell))
+                rows.append(row)
+            index.append(rows)
+        vals = torch.stack([jt(flat, generator) for _ in range(draws)]).mean(dim=0)
+        dev = vals.device
+        vals = vals.tolist()
+        solved_e = [goal_fn(e) for e in flat]
+        out = []
+        for s, rows in zip(states, index):
+            if goal_fn(s):
+                out.append(0.0)
+                continue
+            best = float("inf")
+            for a, row in enumerate(rows):
+                if goal_fn(apply_fn(s, a)):
+                    best = min(best, 1.0)
+                    continue
+                mid = float("inf")
+                for entry in row:
+                    if entry is None:
+                        continue
+                    g, cell = entry
+                    if goal_fn(g):
+                        mid = min(mid, 1.0)
+                        continue
+                    if cell:
+                        mid = min(mid, 1.0 + min(1.0 if solved_e[k] else 1.0 + vals[k]
+                                                 for k in cell))
+                best = min(best, 1.0 + mid)
+            out.append(best)
+        return torch.tensor(out, dtype=torch.float32, device=dev)
+
 def sync_target(judge):
     # `judge.sensory` may already have run a live-graph forward (train_step in arm A), which
     # leaves `mem1`/`mem2` as non-leaf tensors attached to that graph. torch's deepcopy protocol
@@ -185,8 +252,10 @@ def train_step(judge, jt, optimizer, states, n_actions, generator, draws=1, targ
         y = bellman_targets(states, jt, n_actions, generator, draws)
     elif target_depth == 2:
         y = two_move_targets(states, jt, n_actions, generator, draws)
+    elif target_depth == 3:
+        y = three_move_targets(states, jt, n_actions, generator, draws)
     else:
-        raise ValueError(f"target_depth must be 1 or 2, not {target_depth!r}")
+        raise ValueError(f"target_depth must be 1, 2 or 3, not {target_depth!r}")
     loss = F.mse_loss(judge(states, generator), y)
     optimizer.zero_grad()
     loss.backward()
@@ -340,7 +409,8 @@ def train_judge(judge, arm, *, n_updates, batch, max_len, n_actions, exclude, pr
     `max_len` (EXP-085) is an int, or a callable taking the absolute update index and returning
     that update's max walk length, so a resumed run continues its schedule where it stopped.
 
-    `target_depth` (EXP-086): 1 is bellman_targets, unchanged; 2 is two_move_targets. It is not
+    `target_depth` (EXP-086): 1 is bellman_targets, unchanged; 2 is two_move_targets; 3 is
+    three_move_targets (EXP-089). It is not
     stored in the checkpoint, so the caller passes the same value on every resume.
     """
     ckpt_dir = Path(ckpt_dir)

@@ -325,8 +325,152 @@ def test_train_judge_target_depth_2_trains_differently_and_deterministically(tmp
     assert any(not torch.equal(a[k], c[k]) for k in a)
 
 
-def test_target_depth_outside_1_2_is_refused():
-    """Catches a typo'd depth silently training with one-move targets."""
+@pytest.mark.parametrize("depth", [0, 4])
+def test_target_depth_outside_1_2_3_is_refused(depth):
+    """Catches a typo'd depth silently training with one-move targets. (EXP-089 made 3 valid, so
+    the invalid examples moved to 0 and 4.)"""
     with pytest.raises(ValueError):
         vi.train_step(_judge(0), _ConstJudge({}), None, [SOLVED], N_ACTIONS,
-                      torch.Generator(), target_depth=3)
+                      torch.Generator(), target_depth=depth)
+
+
+# EXP-089: three-move targets.
+
+def _children(s, n=N_ACTIONS):
+    return {apply_move(s, a) for a in range(n)}
+
+
+def _endpoints3(s, n=N_ACTIONS):
+    """Distinct non-backtracking three-move endpoints of s, minus the children of s."""
+    out = set()
+    for a in range(n):
+        c = apply_move(s, a)
+        for b in range(n):
+            if b == inverse_action(a):
+                continue
+            g = apply_move(c, b)
+            for d in range(n):
+                if d != inverse_action(b):
+                    out.add(apply_move(g, d))
+    return out - _children(s, n)
+
+
+def _brute3(s, values, n=N_ACTIONS):
+    """Spec section 2 by hand, endpoints equal to a child of s left out."""
+    if is_solved(s):
+        return 0.0
+    kids = _children(s, n)
+    best = float("inf")
+    for a in range(n):
+        c = apply_move(s, a)
+        if is_solved(c):
+            best = min(best, 1.0)
+            continue
+        mid = float("inf")
+        for b in range(n):
+            if b == inverse_action(a):
+                continue
+            g = apply_move(c, b)
+            if is_solved(g):
+                mid = min(mid, 1.0)
+                continue
+            ends = [apply_move(g, d) for d in range(n) if d != inverse_action(b)]
+            ends = [e for e in ends if e not in kids]
+            if ends:
+                mid = min(mid, 1.0 + min(1.0 if is_solved(e) else 1.0 + values.get(e, 5.0)
+                                         for e in ends))
+        best = min(best, 1.0 + mid)
+    return best
+
+
+def test_three_move_target_matches_brute_force_on_random_states():
+    """Catches any slip in the three-level min and plus structure against a hand reference."""
+    states = vi.random_walk_states(20, 10, random.Random(5), N_ACTIONS, exclude=set())
+    ends = sorted(set().union(*(_endpoints3(s) for s in states)))
+    vals = {e: float(i % 7) for i, e in enumerate(ends)}
+    y = vi.three_move_targets(states, _ConstJudge(vals), N_ACTIONS, torch.Generator())
+    assert y.tolist() == pytest.approx([_brute3(s, vals) for s in states])
+
+
+def test_three_move_target_is_exact_within_3_moves_with_garbage_v():
+    """Spec section 2 (amended): within 3 moves of solved the target is the true distance
+    whatever non-negative value the judge returns. Catches a solved node at any level that does
+    not short-circuit, and an off-by-one in the plus chain. The BFS table is a test instrument."""
+    from neuromorphic.envs.cube_distance import ExactBFSDistance
+    bfs = ExactBFSDistance(max_depth=3)
+    states = [s for d in range(4) for s in bfs.states_at_distance(d)]
+    rng = random.Random(3)
+
+    class Garbage(nn.Module):
+        def forward(self, xs, generator):
+            return torch.tensor([rng.uniform(0.0, 50.0) for _ in xs])
+
+    y = vi.three_move_targets(states, Garbage(), N_ACTIONS, torch.Generator())
+    assert y.tolist() == [float(bfs.distance(s)) for s in states]
+
+
+def test_three_move_target_evaluates_exactly_the_120_non_child_endpoints():
+    """Catches a child evaluated (the d-1 guess the target exists to remove), a dropped endpoint
+    that is not a child, a grandchild or s evaluated, or dedup missing. One call per draw."""
+    seen = []
+
+    class Spy(_ConstJudge):
+        def forward(self, states, generator):
+            seen.append(list(states))
+            return super().forward(states, generator)
+
+    states = vi.random_walk_states(3, 12, random.Random(7), N_ACTIONS, exclude=set())
+    vi.three_move_targets(states, Spy({}), N_ACTIONS, torch.Generator(), draws=2)
+    assert [len(x) for x in seen] == [120 * 3, 120 * 3]
+    for i, s in enumerate(states):
+        mine = seen[0][120 * i:120 * (i + 1)]
+        grand = {apply_move(c, b) for c in _children(s) for b in range(N_ACTIONS)}
+        assert set(mine) == _endpoints3(s) and len(set(mine)) == 120
+        assert not (_children(s) | grand | {s}) & set(mine)
+
+
+def test_three_move_target_with_a_solved_child_is_1():
+    """Catches a solved child not short-circuiting when the judge reads 0 everywhere (it would
+    give 3 through an endpoint)."""
+    s = apply_move(SOLVED, 3)
+    vals = {e: 0.0 for e in _endpoints3(s)}
+    y = vi.three_move_targets([s], _ConstJudge(vals), N_ACTIONS, torch.Generator())
+    assert y.item() == 1.0
+
+
+def test_three_move_target_with_a_solved_grandchild_is_2():
+    """Catches a solved grandchild not short-circuiting (it would give 3 through an endpoint)."""
+    s = apply_move(apply_move(SOLVED, 0), 2)
+    vals = {e: 0.0 for e in _endpoints3(s)}
+    y = vi.three_move_targets([s], _ConstJudge(vals), N_ACTIONS, torch.Generator())
+    assert y.item() == 2.0
+
+
+def test_three_move_target_gives_duplicate_states_their_own_targets():
+    """Catches deduplication across the batch (it changes the encoding stream and the cost)."""
+    s = apply_move(apply_move(apply_move(apply_move(SOLVED, 1), 3), 5), 0)
+    calls = []
+
+    class Spy(_ConstJudge):
+        def forward(self, states, generator):
+            calls.append(len(states))
+            return super().forward(states, generator)
+
+    y = vi.three_move_targets([s, s], Spy({}), N_ACTIONS, torch.Generator())
+    assert calls == [240] and y.shape == (2,) and y[0] == y[1]
+
+
+def test_train_judge_target_depth_3_trains_differently_and_deterministically(tmp_path):
+    """Catches target_depth=3 being ignored or falling back to depth 2, and a non-deterministic
+    three-move path."""
+    def run(depth, d):
+        j = _judge(0)
+        vi.train_judge(j, "A", n_updates=2, batch=3, max_len=6, n_actions=N_ACTIONS,
+                       exclude=set(), probe=[(apply_move(SOLVED, 0), 1)], seed=0, sync_every=1,
+                       probe_every=10, draws=1,
+                       ckpt_dir=tmp_path / d, log=lambda m: None, target_depth=depth)
+        return j.state_dict()
+
+    a, b, c = run(3, "a"), run(3, "b"), run(2, "c")
+    assert all(torch.equal(a[k], b[k]) for k in a)
+    assert any(not torch.equal(a[k], c[k]) for k in a)
