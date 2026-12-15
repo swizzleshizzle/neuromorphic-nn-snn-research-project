@@ -1,8 +1,11 @@
 # EXP-089 design: do three-move targets move depth 11 where two-move targets stopped?
 
-Status: draft, 2026-12-15. Michael chose three-move targets in chat on 2026-12-15 ("let's do
-three-move targets"), from the options listed after EXP-088, and then "just write the spec". Every
-design choice below that is not a quote from Michael is marked as my call.
+Status: approved by Michael in chat 2026-12-15 ("yea approved, build it"). Michael chose
+three-move targets in chat on 2026-12-15 ("let's do three-move targets"), from the options listed
+after EXP-088, and then "just write the spec". Every design choice below that is not a quote from
+Michael is marked as my call. Amended 2026-12-15, after approval and before any number exists, in
+three places marked "Amended": the exactness test (section 2), Gate V's timing (section 6) and two
+verdict rows (section 8).
 
 ## 1. The question
 
@@ -43,8 +46,11 @@ y3(solved) = 0
 - In `value_iteration` this is `target_depth=3` beside the existing 1 and 2. **With 1 or 2, every
   existing run stays byte-identical** (EXP-084's golden pins, EXP-086 to EXP-088's tests).
 - **Exactness near solved, as a test (my call):** for any state within 3 moves of solved, y3 equals
-  the true distance whatever V' returns (a solved node is reached before V' is read). The test uses
-  the BFS table as a test instrument only, with a V' that returns garbage.
+  the true distance whatever non-negative value V' returns (a solved node is reached before V' is
+  read). The test uses the BFS table as a test instrument only, with a V' that returns large
+  non-negative garbage. **Amended:** the draft said "whatever V' returns", which is false for a
+  negative V': the min also takes 3 + V' at other endpoints, and a negative value undercuts the
+  solved path.
 
 ## 3. Design: one new arm against EXP-088's D40k
 
@@ -118,11 +124,17 @@ on its memory test (#30) and is not used.
   EXP-088's tracked final `judge.pt`. Search part: one D40k depth-11 cell and one D40k U cell re-run
   with EXP-089's code must equal EXP-088's records exactly. Both before training. Label
   **VOID (REFERENCE NOT REPRODUCED)**.
-- **Gate V** (the never-seen sets still hold, voiding). Per seed, after training: replaying D's walk
+- **Gate V** (the never-seen sets still hold, voiding). Per seed: replaying D's walk
   stream from the update-32,000 random state for 8000 updates of 50 gives exactly D3's
   `state.json` random state at 40,000, and the replayed 400,000 states are a prefix of D's leg
-  (equivalently, the random state D3 ends at is one D's replay passes through). No U state appears
-  in D3's replayed batches. Label **VOID (REPLAY NOT THE TRAINING STREAM)**.
+  (as a sequence; D's own replay of the leg must end at EXP-088's `replay_state_u40000`). No U
+  state appears in D3's replayed batches. Label **VOID (REPLAY NOT THE TRAINING STREAM)**.
+  **Amended:** the walks do not depend on the model, so the replay, the prefix check and the U
+  check run as a chain stage **before training**, starting from the update-32,000 random state in
+  the tracked `state.json` (Gate C proves the start is that file; EXP-088's Gate V proved a replay
+  from update 0 reaches it), and store the predicted random state at 40,000. After training only
+  the `state.json` comparison remains. A broken prefix argument then stops the chain before 35 h
+  of training, not after.
 - **Gate T** (trained): D3-40k's mean overall margin above **0.13564**.
 - **Gate H** (reproducibility, voiding). (a) One D3-40k depth-11 cell and one D3-40k U cell re-run
   must match exactly. (b) 2 seeds of D3 replayed from 39,751 to 40,000, tensor-equal. Label
@@ -164,11 +176,16 @@ need the control re-searched too, and EXP-088's D40k records are the reference.
 | Claim 1 CONFIRMED (SMALL) | THREE-MOVE TARGETS PAY, BY LESS THAN 0.03 |
 | Claim 1 mean >= +0.03 with p >= 0.025 | UNRESOLVED (GAIN BELOW RESOLUTION) |
 | Claim 1 mean <= -0.03 with a drop p < 0.025 | THREE-MOVE TARGETS LOSE AT DEPTH 11 |
+| Claim 1 drop p < 0.025 (mean above -0.03) | THREE-MOVE TARGETS LOSE AT DEPTH 11, BY LESS THAN 0.03 |
+| Claim 1 mean <= -0.03 with a drop p >= 0.025 | UNRESOLVED (LOSS BELOW RESOLUTION) |
 | otherwise, the guard tripped | THREE-MOVE TARGETS COST DEPTH 9 |
 | otherwise | THREE-MOVE TARGETS DO NOT MOVE DEPTH 11 |
 
 The LOSE row is new (my call): this is a head-to-head against a working arm, so a significant loss
-is a result of its own and must not print as "do not move". Claims 2 and 3 print their own lines
+is a result of its own and must not print as "do not move". **Amended:** the draft's table still
+printed "DO NOT MOVE" for a significant loss smaller than 0.03 (likely at se 0.010) and for a mean
+at or below -0.03 without significance, whose positive mirror is UNRESOLVED. The two rows above
+close both holes, mirroring the gain side. Claims 2 and 3 print their own lines
 and change no verdict. Every verdict line prints D3-40k's U rate beside it.
 
 ## 9. Reported, never confirmations
@@ -218,6 +235,7 @@ checkpoint.
   moves with a garbage V'; the 6 child endpoints are never evaluated (a V' that records its
   inputs); 120 evaluations per non-solved state on a fixed scramble; a state with a solved child
   gets 1; target depths 1 and 2 byte-identical to before.
-- Gate V's replay reuses EXP-088's `sets.replay` from the update-32,000 random state; only the
+- Gate V's replay starts from the update-32,000 random state in the tracked `state.json`
+  (EXP-088's `sets.replay` has no start-state argument and always begins at update 0); only the
   batch changes. A test: a replay at batch 222 must NOT match D3's end state (the gate can fail).
 - Everything else is EXP-088's chain with the arm, the legs and the cell list changed.
