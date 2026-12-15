@@ -25,7 +25,8 @@ def _load(name, path):
 
 
 # One module instance for every EXP-089 driver, so a monkeypatched constant reaches them all.
-preflight = _load("exp089_preflight", EXP / "preflight.py")
+agg = _load("exp089_aggregate", EXP / "aggregate.py")
+preflight = agg.preflight
 gateh = preflight.gateh
 gater = gateh.gater
 evaluate = gater.evaluate
@@ -683,3 +684,203 @@ def test_preflight_never_touches_the_arm_folder(tworld, monkeypatch):
     assert seen == [(START + 2, 3, 50)] and v > 0
     assert _tree(cells.ckpt_dir(SEED, out)) == before
     assert json.loads((cells.ckpt_dir(SEED, out) / "state.json").read_text())["update"] == START
+
+
+# ---------------------------------------------------------------- Task 5: aggregator
+
+assert agg.cells is cells
+SEEDS = list(cells.SEEDS)
+COMMIT = "c089"
+E88_OUT = REPO / "experiments" / "088_two_move_40k" / "outputs"
+
+
+def _e88(name):
+    return json.loads((E88_OUT / name).read_text())
+
+
+def _steps(k, n=200):
+    return [5] * k + [None] * (n - k)
+
+
+def _wj(path, rec):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rec))
+
+
+def _cell(judge, seed, solved, **extra):
+    return {"arm": f"J4V-{judge}", "judge": judge, "seed": seed, "judge_seed": seed, "k": 4,
+            "k_goal": 4, "mode": "C", "no_revisit": True, "judge_updates": 40000,
+            "device": "cpu", "limit_states": None, "n": 200, "solved": solved,
+            "success_rate": solved / 200, "optimality": 0.9, "mean_steps": 5.0,
+            "wall_s": 100.0, "git_commit": COMMIT, **extra}
+
+
+def write_world(out, *, d11=0.05, d9=0.0, rand=0.04, u=0.04, margin=0.40, jitter=True,
+                gate_v=True, v40=True, r_equal=True, h_equal=True, gc=True, depth=3, batch=50,
+                budget=31, sha_ok=True):
+    """Every EXP-089 record for 12 seeds, against EXP-088's real tracked records. d11, d9, rand
+    and u are D3-40k's mean gains over D40k. With jitter, the per-seed gains vary by +-1 state
+    so the sign-flip p is not degenerate."""
+    for s in SEEDS:
+        j = (s % 3 - 1) if jitter else 0
+        _wj(out / cells.gatec_name(s), {"seed": s, "pass": gc, "git_commit": COMMIT})
+        rs = [3, [s, 7], None]
+        _wj(out / cells.gatev_name(s), {
+            "seed": s, "pass": gate_v, "prefix_ok": gate_v, "d_end_ok": True, "u_hits": 0,
+            "pred_u40000": rs, "n_d3_states": 400000, "n_distinct_d3": 277000,
+            "n_distinct_d": 952000, "git_commit": COMMIT})
+        _wj(cells.ckpt_dir(s, out) / "state.json",
+            {"update": 40000, "random_state": rs if v40 else [3, [s, 8], None]})
+        base = _e88(c88.record_name(40000, s))
+        _wj(out / cells.record_name(40000, s), {
+            **base, "arm": "D3", "target_depth": depth, "batch": batch, "n_updates": 40000,
+            "gate_l": {**base["gate_l"], "margin": margin}, "git_commit": COMMIT})
+        for d, gain in ((11, d11), (9, d9)):
+            ref = _e88(c88.search_name("D40k", d, s))["solved"]
+            n = min(200, max(0, ref + round(gain * 200) + j))
+            _wj(out / cells.search_name("D3-40k", d, s),
+                _cell("D3-40k", s, n, depth=d, set="fixed", budget=2 * d + 3))
+        for kind, gain in (("rand", rand), ("U", u), ("K", 0.0)):
+            src = _e88(c88.set_cell_name("D40k", kind, s))
+            n = min(200, max(0, src["solved"] + round(gain * 200) + j))
+            sha = src["set_sha256"] if sha_ok else "nope"
+            _wj(out / cells.set_cell_name("D3-40k", kind, s), _cell(
+                "D3-40k", s, n, depth=None, set=src["set"], budget=budget,
+                per_state_steps=_steps(n), distances=src["distances"], set_sha256=sha))
+    for s in gater.train_picks():
+        _wj(out / cells.r_train_name(s), {"arm": "D", "seed": s, "device": "cpu",
+                                          "equal": r_equal, "git_commit": COMMIT})
+    for kind, s in gater.search_picks():
+        src = _e88(gater.source_name(kind, s))
+        _wj(out / cells.r_search_name(kind, s), {**src, "git_commit": COMMIT, "wall_s": 1.0})
+    for kind, s in gateh.search_picks():
+        src = json.loads((out / gateh.source_name(kind, s)).read_text())
+        if not h_equal:
+            src = {**src, "solved": src["solved"] + 1}
+        _wj(out / cells.h_search_name(kind, s), src)
+    for s in gateh.train_picks():
+        _wj(out / cells.h_train_name(s), {"arm": "D3", "seed": s, "device": "cpu",
+                                          "equal": True, "git_commit": COMMIT})
+    _wj(out / cells.PREFLIGHT_NAME, {"launch_ok": True, "s_per_update": 4.9,
+                                      "git_commit": COMMIT})
+    return out
+
+
+def _run(tmp_path, **kw):
+    return agg.run_all(write_world(tmp_path / "out", **kw))
+
+
+V = "VERDICT: "
+
+
+def test_verdict_has_every_row_of_spec_section_8():
+    """A label drifted from the spec's table, or a row is missing or out of order (amended
+    2026-12-15: a significant loss below 0.03 and an unresolved loss of 0.03 or more)."""
+    ok = (True,) * 5
+    f = agg.verdict
+    good = ("CONFIRMED", 0.0, 0.1, 1.0, False)
+    assert f(False, *ok[1:], *good) == "VOID"
+    assert f(True, False, True, True, True, *good) == "VOID (REFERENCE NOT REPRODUCED)"
+    assert f(True, True, False, True, True, *good) == "VOID (REPLAY NOT THE TRAINING STREAM)"
+    assert f(True, True, True, False, True, *good) == "VOID (NOT REPRODUCIBLE)"
+    assert f(*ok[:4], False, *good) == "UNRESOLVED (ARM UNTRAINED)"
+    assert f(*ok, "CONFIRMED", 0.0, 0.1, 1.0, True) == \
+        "THREE-MOVE TARGETS PAY AT DEPTH 11, COST DEPTH 9"
+    assert f(*ok, "CONFIRMED (SMALL)", 0.0, 0.02, 1.0, True) == \
+        "THREE-MOVE TARGETS PAY AT DEPTH 11, COST DEPTH 9"
+    assert f(*ok, *good) == "THREE-MOVE TARGETS PAY AT DEPTH 11"
+    assert f(*ok, "CONFIRMED (SMALL)", 0.0, 0.02, 1.0, False) == \
+        "THREE-MOVE TARGETS PAY, BY LESS THAN 0.03"
+    assert f(*ok, "REFUTED", 0.2, 0.03, 0.8, True) == "UNRESOLVED (GAIN BELOW RESOLUTION)"
+    assert f(*ok, "REFUTED", 1.0, -0.03, 0.01, False) == "THREE-MOVE TARGETS LOSE AT DEPTH 11"
+    assert f(*ok, "REFUTED", 1.0, -0.05, 0.001, True) == "THREE-MOVE TARGETS LOSE AT DEPTH 11"
+    assert f(*ok, "REFUTED", 1.0, -0.02, 0.01, False) == \
+        "THREE-MOVE TARGETS LOSE AT DEPTH 11, BY LESS THAN 0.03"
+    assert f(*ok, "REFUTED", 0.9, -0.03, 0.1, False) == "UNRESOLVED (LOSS BELOW RESOLUTION)"
+    assert f(*ok, "REFUTED", 0.5, 0.0, 0.5, True) == "THREE-MOVE TARGETS COST DEPTH 9"
+    assert f(*ok, "REFUTED", 0.5, 0.01, 0.5, False) == "THREE-MOVE TARGETS DO NOT MOVE DEPTH 11"
+    assert f(*ok, "REFUTED", 0.5, -0.01, 0.2, False) == "THREE-MOVE TARGETS DO NOT MOVE DEPTH 11"
+
+
+def test_a_clean_world_reads_pay(tmp_path):
+    """Guards the failure tests below against passing because run_all never confirms."""
+    r = _run(tmp_path)
+    assert r["verdict"] == "THREE-MOVE TARGETS PAY AT DEPTH 11"
+    line = next(l for l in r["lines"] if l.startswith(V))
+    assert line.startswith(V + r["verdict"]) and "never-seen" in line
+    assert r["reported"] and any("distinct" in l for l in r["reported"])
+
+
+def test_a_significant_small_loss_is_lose_not_do_not_move(tmp_path):
+    """The verdict hole the amendment closed: mean -0.02 at drop p < 0.025."""
+    r = _run(tmp_path, d11=-0.02)
+    assert r["claims"]["1"][2] == pytest.approx(-0.02, abs=0.002)
+    assert r["verdict"] == "THREE-MOVE TARGETS LOSE AT DEPTH 11, BY LESS THAN 0.03"
+
+
+def test_claim_1_reads_d40k_from_exp088(tmp_path):
+    """D40k at depth 11 must come from EXP-088's tracked records: D3 worse by 0.05 loses."""
+    r = _run(tmp_path, d11=-0.05)
+    assert r["claims"]["1"][0] == "REFUTED" and r["claims"]["1"][2] < -0.04
+    assert r["verdict"] == "THREE-MOVE TARGETS LOSE AT DEPTH 11"
+
+
+def test_claims_2_and_3_never_change_the_verdict(tmp_path):
+    r = _run(tmp_path, d11=0.0, rand=0.1, u=0.1)
+    assert r["claims"]["2"][0] == "CONFIRMED" and r["claims"]["3"][0] == "CONFIRMED"
+    assert r["verdict"] == "THREE-MOVE TARGETS DO NOT MOVE DEPTH 11"
+
+
+def test_the_guard_trips_on_a_depth_9_drop(tmp_path):
+    r = _run(tmp_path, d9=-0.08)
+    assert r["verdict"] == "THREE-MOVE TARGETS PAY AT DEPTH 11, COST DEPTH 9"
+
+
+@pytest.mark.parametrize("kw", [{"gate_v": False}, {"v40": False}])
+def test_a_failed_gate_v_voids(tmp_path, kw):
+    """Gate V failing before training, or D3's 40,000 random state differing from the
+    prediction."""
+    assert _run(tmp_path, **kw)["verdict"] == "VOID (REPLAY NOT THE TRAINING STREAM)"
+
+
+def test_a_gate_r_mismatch_voids(tmp_path):
+    assert _run(tmp_path, r_equal=False)["verdict"] == "VOID (REFERENCE NOT REPRODUCED)"
+
+
+def test_a_gate_r_search_mismatch_voids(tmp_path):
+    out = write_world(tmp_path / "out")
+    kind, s = gater.search_picks()[0]
+    p = out / cells.r_search_name(kind, s)
+    rec = json.loads(p.read_text())
+    p.write_text(json.dumps({**rec, "solved": rec["solved"] + 1}))
+    assert agg.run_all(out)["verdict"] == "VOID (REFERENCE NOT REPRODUCED)"
+
+
+def test_a_gate_h_mismatch_voids(tmp_path):
+    assert _run(tmp_path, h_equal=False)["verdict"] == "VOID (NOT REPRODUCIBLE)"
+
+
+def test_untrained_d3_is_unresolved(tmp_path):
+    assert _run(tmp_path, margin=0.10)["verdict"] == "UNRESOLVED (ARM UNTRAINED)"
+
+
+def test_a_failed_gate_c_is_void(tmp_path):
+    assert _run(tmp_path, gc=False)["verdict"] == "VOID"
+
+
+@pytest.mark.parametrize("kw,match", [({"depth": 2}, "target_depth"), ({"batch": 222}, "batch"),
+                                      ({"budget": 25}, "budget"), ({"sha_ok": False}, "sha")])
+def test_a_record_with_the_wrong_depth_batch_budget_or_sha_is_refused(tmp_path, kw, match):
+    """A D3 record trained at D's settings, a set cell at another budget, or one that searched
+    another set than EXP-088's (or EXP-087's random) set."""
+    with pytest.raises(SystemExit, match=match):
+        _run(tmp_path, **kw)
+
+
+def test_every_exp089_record_must_come_from_one_checkout(tmp_path):
+    out = write_world(tmp_path / "out")
+    p = out / cells.search_name("D3-40k", 9, 4)
+    rec = json.loads(p.read_text())
+    p.write_text(json.dumps({**rec, "git_commit": "other"}))
+    with pytest.raises(SystemExit, match="more than one checkout"):
+        agg.run_all(out)
