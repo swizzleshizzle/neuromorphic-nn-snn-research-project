@@ -3,7 +3,8 @@ unmeasured. Seed 0 of D3 runs 100 updates from its update-32,000 start with seed
 alongside (4 processes, the training load), each from a temporary copy of its start, so the arm
 folder is never advanced; the updates are thrown away. `launch_ok` is False when seed 0 takes
 more than 7.5 s per update (training over about 2 days), and the chain then stops and asks
-Michael.
+Michael; if he approves, an override file `exp089_preflight_approved.txt` in the outputs folder
+lets the chain past the stop. The record is written once and kept: a relaunch never re-measures.
 
 Usage (laptop, repo root, PYTHONPATH=src, after Gate C):
     python -u experiments/089_three_move_targets/preflight.py --device cpu
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import multiprocessing
 import shutil
 import tempfile
@@ -42,6 +44,11 @@ def time_one(seed, device, out=cells.OUT, updates=cells.PREFLIGHT_UPDATES, *,
              src_root=None) -> float:
     """Seconds per update of D3 for `updates` updates from a temporary copy of its start."""
     torch.set_num_threads(1)
+    at = json.loads((cells.ckpt_dir(seed, out) / "state.json").read_text())["update"]
+    if at != cells.START:
+        # Final review Important 1: a relaunch after training began would time zero updates.
+        raise SystemExit(f"pre-flight: seed {seed}'s arm is at update {at}, not at its start "
+                         f"{cells.START}")
     exclude, probe, _ = gatec.sets(seed)
     kw = {} if src_root is None else {"src_root": src_root}
     with tempfile.TemporaryDirectory() as tmp:
@@ -64,6 +71,9 @@ def _pool_runner(seeds, *, device, out, updates, workers) -> dict:
 def run(device, out=cells.OUT, *, updates=cells.PREFLIGHT_UPDATES,
         seeds=cells.PREFLIGHT_SEEDS, workers=4, runner=None) -> dict:
     out = Path(out)
+    if (out / cells.PREFLIGHT_NAME).exists():
+        # Measured once: a relaunch keeps the first record (and so an approved slow launch).
+        return json.loads((out / cells.PREFLIGHT_NAME).read_text())
     seeds = list(seeds)
     times = (runner or _pool_runner)(seeds, device=device, out=out, updates=updates,
                                      workers=workers)

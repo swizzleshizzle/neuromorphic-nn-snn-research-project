@@ -297,7 +297,18 @@ def reported(e88_out, e87_out, e86_out, e85_out, e82_root, tr, fx, sc, ref_fx, r
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=cells.OUT)
+    ap.add_argument("--gate-r", action="store_true",
+                    help="only Gate R, before training; exit 1 when it fails")
     args = ap.parse_args()
+    if args.gate_r:
+        # Final review Important 2: compare the Gate R records as soon as they exist.
+        r = gate_r(Path(args.out_dir), cells.E88_OUT)
+        print(f"GATE R (reuse of EXP-088's D40k): (train) "
+              f"{'PASS' if not r['t_bad'] else 'FAIL on seeds ' + str(r['t_bad'])}; (search) "
+              f"{'PASS' if not r['s_bad'] else 'FAIL on ' + str(r['s_bad'])}", flush=True)
+        if not r["ok"]:
+            raise SystemExit(1)
+        return
     res = run_all(args.out_dir)
     for line in res["lines"] + res["reported"]:
         print(line)

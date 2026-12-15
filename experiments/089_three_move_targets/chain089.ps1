@@ -1,7 +1,7 @@
 # EXP-089 chain for the laptop (SwizzlesDuo, CPU): check -> Gate C (copy EXP-087's arm D at
 # 32,000) -> Gate R (train) replay of EXP-088's D 39,751 to 40,000 at depth 2, batch 222 -> Gate V
 # before training (D3's walk stream is a prefix of D's and holds no never-seen cube; 4 workers) ->
-# timing pre-flight (stops and asks above 7.5 s per update) -> Gate R (search) -> train (12 seeds,
+# timing pre-flight (stops and asks above 7.5 s per update) -> Gate R (search) and its comparison -> train (12 seeds,
 # 4 workers, 32,000 to 40,000, three-move targets at batch 50) -> Gate V at 40,000 -> search (60
 # cells, 12 workers) -> Gate H (a) search replay -> Gate H (b) training replay -> aggregate into
 # C:\Users\mlgbr\verdict089.txt.
@@ -11,7 +11,7 @@
 # optimizer and snapshots) in this checkout and never writes them. Launch it from the VPS with
 # launch089.ps1 (Win32_Process.Create).
 # NO BACKTICKS IN DOUBLE-QUOTED OUTPUT STRINGS, and NO COMMA-SEPARATED ARGUMENTS across ssh.
-param([ValidateSet("check","gatec","gater","gatev","preflight","gaters","train","gatev40","search","gateha","gatehb","aggregate")][string]$From = "check")
+param([ValidateSet("check","gatec","gater","gatev","preflight","gaters","gaterchk","train","gatev40","search","gateha","gatehb","aggregate")][string]$From = "check")
 $repo = "C:\Users\mlgbr\Desktop\Projects\neuromorphic-nn-snn-research-project"
 $py = Join-Path $repo ".venv\Scripts\python.exe"
 $exp = "experiments\089_three_move_targets"
@@ -48,7 +48,7 @@ function Inline($name, $script, $argv) {
     return $code
 }
 Say "chain start from $From at $(git rev-parse --short HEAD)"
-$order = @("check","gatec","gater","gatev","preflight","gaters","train","gatev40","search","gateha","gatehb","aggregate")
+$order = @("check","gatec","gater","gatev","preflight","gaters","gaterchk","train","gatev40","search","gateha","gatehb","aggregate")
 $go = $false
 foreach ($s in $order) {
     if ($s -eq $From) { $go = $true }
@@ -87,11 +87,17 @@ foreach ($s in $order) {
             Stage "preflight" "preflight.py" @("--device", "cpu")
             $ok = & $py -c "import json, sys; from pathlib import Path; r = json.loads((Path(r'$out') / 'exp089_preflight.json').read_text()); sys.stdout.write(str(r['launch_ok']) + ' ' + str(round(r['s_per_update'], 2)))"
             Say ("pre-flight launch_ok " + $ok)
-            if (("$ok" -split " ")[0] -ne "True") { Say "STOP: pre-flight above 7.5 s per update ($ok), ask Michael; see exp089_preflight.json"; exit 1 }
+            # The record is measured once and kept. An approved slow run passes through an override file Michael asks for, never by rewriting the record.
+            $approved = Test-Path (Join-Path $out "exp089_preflight_approved.txt")
+            if ((("$ok" -split " ")[0] -ne "True") -and -not $approved) { Say "STOP: pre-flight above 7.5 s per update ($ok), ask Michael; see exp089_preflight.json"; exit 1 }
         }
         # Gate R (search) runs before training: D40k never changes, so a reference that does
         # not reproduce voids in hours instead of after days.
         "gaters" { Stage "gaters" "gater.py" @("--part", "search", "--device", "cpu") }
+        "gaterchk" {
+            $code = Inline "gaterchk" "aggregate.py" @("--gate-r", "--out-dir", $out)
+            if ($code -ne 0) { Say "STOP: Gate R (search) failed (exit $code), reference not reproduced; the experiment would be VOID; see stage_gaterchk.log"; exit 1 }
+        }
         "train" { Stage "train" "train.py" @("--device", "cpu", "--workers", "4") }
         "gatev40" {
             $code = Inline "gatev40" "gatev.py" @("--stage", "post", "--out-dir", $out)

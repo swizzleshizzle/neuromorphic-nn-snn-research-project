@@ -910,8 +910,8 @@ def test_chain_has_every_stage_in_spec_order():
     text = _chain()
     order = re.search(r'\$order = @\(([^)]*)\)', text).group(1)
     assert [s.strip().strip('"') for s in order.split(",")] == [
-        "check", "gatec", "gater", "gatev", "preflight", "gaters", "train", "gatev40", "search",
-        "gateha", "gatehb", "aggregate"]
+        "check", "gatec", "gater", "gatev", "preflight", "gaters", "gaterchk", "train", "gatev40",
+        "search", "gateha", "gatehb", "aggregate"]
     stages = re.findall(r'Stage "(\w+)" "([\w.]+)" @\(([^)]*)\)', text)
     assert [(s, f) for s, f, _ in stages] == [
         ("gater", "gater.py"), ("preflight", "preflight.py"), ("gaters", "gater.py"),
@@ -919,9 +919,10 @@ def test_chain_has_every_stage_in_spec_order():
         ("gatehb", "gateh.py")]
     inline = re.findall(r'Inline "(\w+)" "([\w.]+)" @\(([^)]*)\)', text)
     assert [(s, f) for s, f, _ in inline] == [
-        ("gatec", "gatec.py"), ("gatev", "gatev.py"), ("gatev40", "gatev.py")]
+        ("gatec", "gatec.py"), ("gatev", "gatev.py"), ("gaterchk", "aggregate.py"),
+        ("gatev40", "gatev.py")]
     assert '"--stage", "pre", "--workers", "4"' in inline[1][2]
-    assert '"--stage", "post"' in inline[2][2]
+    assert '"--stage", "post"' in inline[3][2]
     assert '"gater" "gater.py" @("--part", "train"' in text
     assert '"gaters" "gater.py" @("--part", "search"' in text
 
@@ -980,7 +981,8 @@ def test_every_deliberate_stop_reads_as_one_to_the_watcher():
     for want in ("STOP: neuromorphic", "STOP: inputs", "STOP: torch", "STOP: tests failed",
                  "STOP: Gate C failed", "STOP: Gate R (train) failed",
                  "STOP: Gate V failed before training", "STOP: pre-flight above 7.5 s",
-                 "STOP: Gate V failed at 40,000", "STOP: the aggregate"):
+                 "STOP: Gate V failed at 40,000", "STOP: Gate R (search) failed",
+                 "STOP: the aggregate"):
         assert any(s.startswith(want) for s in stops), want
     assert not any(re.search(r"STOP: stage .* failed", s) for s in stops)
 
@@ -1089,3 +1091,61 @@ def test_launch_starts_this_runs_chain():
     text = (EXP / "launch089.ps1").read_text()
     assert "089_three_move_targets\\chain089.ps1" in text and "chain089.out" in text
     assert "088" not in text
+
+
+# ---------------------------------------------------------------- Final review fixes
+
+
+def test_preflight_refuses_an_arm_past_its_start(tworld):
+    """Final review Important 1: after a reboot mid-training the chain relaunches from the top;
+    timing an arm already past START + updates runs zero updates and records about 0 s."""
+    src, _, out, _ = tworld
+    st = cells.ckpt_dir(SEED, out) / "state.json"
+    s = json.loads(st.read_text())
+    st.write_text(json.dumps({**s, "update": START + 3}))
+    with pytest.raises(SystemExit, match="not at its start"):
+        preflight.time_one(SEED, "cpu", out, 2, src_root=src)
+
+
+def test_preflight_keeps_an_existing_record(tmp_path):
+    """Final review Important 1: a relaunch must not re-measure (or overwrite) the pre-flight;
+    its first record, and so an approved slow launch, stands."""
+    first = preflight.run("cpu", tmp_path, runner=lambda seeds, **k: {s: 8.0 for s in seeds})
+    calls = []
+    again = preflight.run("cpu", tmp_path,
+                          runner=lambda seeds, **k: calls.append(1) or {s: 0.0 for s in seeds})
+    assert calls == [] and again == first and again["launch_ok"] is False
+
+
+def test_a_slow_preflight_can_be_overridden_by_michael():
+    """The STOP asks Michael; an approved slow run proceeds through an override file, never by
+    rewriting the record."""
+    block = _block(_chain(), "preflight", "gaters")
+    assert "exp089_preflight_approved.txt" in block and "Test-Path" in block
+
+
+def test_gate_r_search_is_compared_before_training():
+    """Final review Important 2: Gate R (search) records were written before training but
+    compared only by the aggregate, two days later."""
+    text = _chain()
+    order = re.search(r'\$order = @\(([^)]*)\)', text).group(1)
+    stages = [s.strip().strip('"') for s in order.split(",")]
+    assert stages.index("gaterchk") == stages.index("gaters") + 1 < stages.index("train")
+    block = _block(text, "gaterchk", "train")
+    assert '"aggregate.py" @("--gate-r"' in block
+    assert 'Say "STOP: Gate R (search) failed' in block and "exit 1" in block
+
+
+@pytest.mark.parametrize("equal,code", [(True, 0), (False, 1)])
+def test_aggregate_gate_r_mode_exits_on_a_mismatch(tmp_path, equal, code):
+    out = write_world(tmp_path / "out")
+    if not equal:
+        kind, s = gater.search_picks()[0]
+        p = out / cells.r_search_name(kind, s)
+        rec = json.loads(p.read_text())
+        p.write_text(json.dumps({**rec, "solved": rec["solved"] + 1}))
+    env = {**os.environ, "PYTHONPATH": str(REPO / "src")}
+    r = subprocess.run([sys.executable, str(EXP / "aggregate.py"), "--gate-r", "--out-dir",
+                        str(out)], env=env, capture_output=True, text=True, timeout=240)
+    assert r.returncode == code, r.stdout + r.stderr[-1500:]
+    assert "GATE R" in r.stdout
