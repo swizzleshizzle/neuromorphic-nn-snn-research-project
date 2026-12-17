@@ -1,0 +1,10 @@
+{
+ "arm": "D",
+ "batch": 222,
+ "device": "cpu",
+ "equal": true,
+ "git_commit": "1849d43caf074de75db1cc55f5f179d537c30bf8",
+ "mismatched": [],
+ "seed": 9,
+ "target_depth": 2
+}
