@@ -1,9 +1,11 @@
 # EXP-090 design: was EXP-089's loss the three-move target or the smaller batch?
 
-Status: DRAFT, awaiting Michael's approval. Michael chose the batch-separation arm in chat on
+Status: approved by Michael in chat 2026-12-19 ("approved, build it and run it"). Michael chose the batch-separation arm in chat on
 2026-12-19 ("let's do the batch separation arm"), and of the two forms offered chose **A**, a
 two-move judge trained on EXP-089's batches ("yea go with A"). Every design choice below that is
-not a quote from Michael is marked as my call.
+not a quote from Michael is marked as my call. Amended 2026-12-19, after approval and before any
+number exists, in two places marked "Amended": a verdict label (section 7) and the distinct-states
+line (section 8).
 
 ## 1. The question
 
@@ -126,9 +128,12 @@ piece clears about 45% of the time, which is why "split" has its own verdict row
 | Gate T failed | UNRESOLVED (ARM UNTRAINED) |
 | T reversed carries | THREE-MOVE TARGETS HELP AT MATCHED STATES |
 | S carries, T does not | THE SMALLER BATCH, NOT THE TARGET |
-| T carries, S does not | THE THREE-MOVE TARGET, NOT FEWER STATES |
+| T carries, S does not | THE THREE-MOVE TARGET, NOT THE SMALLER BATCH |
 | S and T both carry | BOTH THE TARGET AND THE SMALLER BATCH |
 | neither carries | UNRESOLVED (THE GAP SPLITS BELOW RESOLUTION) |
+
+**Amended:** the draft's T-only row still said "NOT FEWER STATES", against section 2's rule
+that S reads as "the smaller batch"; the row now matches it.
 
 Rows apply top to bottom; the first that matches is the verdict (so T reversed outranks S).
 
@@ -142,8 +147,9 @@ run; **THE THREE-MOVE TARGET** closes three-move targets; the rest leave it to M
   scrambles; underpowered, said so beside them).
 - D2s-40k against D32k (did small-batch two-move training move at all, as D3 did not?).
 - Margins at distances 7 to 11 for D2s against D3 and D, and the far band.
-- Training loss, encoder drift, s/update, search wall per cell, distinct states (must equal D3's
-  276,636).
+- Training loss, encoder drift, s/update, search wall per cell, distinct states (the Gate V replay's mean; **Amended:** the draft said it
+  "must equal D3's 276,636", but that is a mean over seeds and Gate V's end-state equality
+  already implies equality per seed).
 
 ## 9. Not searched (my call)
 
