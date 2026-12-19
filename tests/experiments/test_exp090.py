@@ -179,8 +179,9 @@ def test_gate_v_fails_when_d3_ended_elsewhere(tiny):
     assert r["d3_end_ok"] is False and r["pass"] is False
 
 
-def test_gate_v_fails_at_batch_222(tiny):
-    """The gate can fail: a replay at D's batch does not end where D3's batch-50 stream did."""
+def test_gate_v_fails_at_a_larger_batch(tiny):
+    """The gate can fail: a replay at a larger batch (22 here for 5, as D's 222 for 50) does not
+    end where D3's stream did."""
     start, d3_end = tiny
     r = gatev.predict(SEED, start_state=start, d3_end_state=d3_end, exclude=set(), batch=22)
     assert r["pass"] is False
@@ -982,6 +983,8 @@ def test_check_requires_the_torch_version_and_every_input():
     block = _block(_chain(), "check", "gatec")
     assert "torch_version" in block and "exp088_J4V-D40k_d11_s0.json" in block
     assert 'Say "STOP: torch' in block
+    have = next(line for line in block.splitlines() if line.strip().startswith("$have"))
+    assert "'exp088_J4V-D40k_d11_s0.json').exists()" in have  # the torch check's input
     for f in ("'jt.pt'", "'opt.pt'", "'arm_D3'", "'snap_u39751'", "exp087_randset_s",
               "exp089_J4V-D3-40k_d9_s", "exp088_J4V-D40k_d9_s", "087_two_move_longer",
               "088_two_move_40k", "089_three_move_targets"):
