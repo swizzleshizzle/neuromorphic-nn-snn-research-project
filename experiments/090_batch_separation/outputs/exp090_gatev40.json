@@ -1,0 +1,18 @@
+{
+ "git_commit": "de1f7604e74a09e26cb1c485c6bd8e66ed937cf8",
+ "pass": true,
+ "per_seed": {
+  "0": true,
+  "1": true,
+  "10": true,
+  "11": true,
+  "2": true,
+  "3": true,
+  "4": true,
+  "5": true,
+  "6": true,
+  "7": true,
+  "8": true,
+  "9": true
+ }
+}

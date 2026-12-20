@@ -1,0 +1,10 @@
+{
+ "arm": "D3",
+ "batch": 50,
+ "device": "cpu",
+ "equal": true,
+ "git_commit": "de1f7604e74a09e26cb1c485c6bd8e66ed937cf8",
+ "mismatched": [],
+ "seed": 6,
+ "target_depth": 3
+}
