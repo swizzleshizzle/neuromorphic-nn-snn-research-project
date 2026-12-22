@@ -323,7 +323,7 @@ def test_pause_log_stops_only_at_a_checkpoint_before_the_leg_end(pause_path):
 
 
 def _train_tiny(world, out):
-    return train.run(SEED, "cpu", out, batch=TBATCH, sync_every=2, probe_every=1,
+    return train.run(SEED, "cpu", out, batch=TBATCH, sync_every=3, probe_every=1,
                      src_root=world[0])
 
 
@@ -921,6 +921,17 @@ def test_reported_lines_carry_the_count_and_d32k(tmp_path):
     assert "random cubes D444-40k - D32k" in text and "margin at distance 11" in text
 
 
+def test_a_record_without_a_loss_does_not_block_the_verdict(tmp_path):
+    """A kill between the 40,000 checkpoint and the record write resumes with nothing to train,
+    so loss_last is None; a reported line must not cost the verdict."""
+    out = write_world(tmp_path / "out", gain=0.04)
+    p = out / cells.record_name(40000, 5)
+    p.write_text(json.dumps({**json.loads(p.read_text()), "loss_last": None}))
+    r = agg.run_all(out)
+    assert r["verdict"] == "A LARGER BATCH KEEPS PAYING"
+    assert any("loss_last" in ln and "11 of 12" in ln for ln in r["reported"])
+
+
 @pytest.mark.parametrize("kw,want", [
     ({"gc": False}, "VOID"), ({"r_equal": False}, "VOID (REFERENCE NOT REPRODUCED)"),
     ({"h_equal": False}, "VOID (NOT REPRODUCIBLE)"),
@@ -1036,11 +1047,42 @@ def test_the_chain_pauses_before_each_stage_and_during_training_without_a_stop()
             assert line.rstrip().endswith("exit 0 }") and "STOP" not in line
 
 
-def test_pause_writes_and_resume_removes_the_file_before_launching():
+def test_resume_leaves_the_pause_in_place_while_the_run_is_still_stopping():
+    """Review Important 1: removing the file while workers are still stopping strands the seeds
+    that already paused, and the remaining ones train on alone for hours."""
     pause, resume = ((EXP / f"{n}091.ps1").read_text() for n in ("pause", "resume"))
     assert "Set-Content -Path $f" in pause and "Stop-Process" not in pause
-    assert resume.index("Remove-Item $f") < resume.index('"launch091.ps1"')
-    assert "chain091 still running" in resume
+    guard = next(ln for ln in resume.splitlines() if ln.startswith("if (($c -gt 0) -or ($n -gt 0))"))
+    assert guard.rstrip().endswith("exit 1 }")
+    assert resume.index(guard) < resume.index("Remove-Item $f") < resume.index('"launch091.ps1"')
+
+
+def test_launch_refuses_a_second_chain():
+    """The watcher and resume091.ps1 launching together would run two chains on one checkpoint."""
+    text = (EXP / "launch091.ps1").read_text()
+    guard = next(ln for ln in text.splitlines() if ln.startswith("if ($c -gt 0)"))
+    assert "exit 0" in guard and text.index(guard) < text.index("Invoke-CimMethod")
+
+
+def test_check_stops_on_records_from_another_commit(tmp_path):
+    """Review Important 2: after a pull between launches, finished stages keep the old commit and
+    the aggregator refuses the mix only days later. Runs the probe inside the chain's string."""
+    block = _block(_chain(), "check", "gatec")
+    assert 'Say "STOP: records from another commit' in block
+    line = next(ln for ln in block.splitlines() if ln.strip().startswith("$mix"))
+    code = line[line.index('"') + 1:line.rindex('"')].replace("$out", str(tmp_path))
+
+    def probe():
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                           timeout=60, cwd=REPO)
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+    head = count.g81._git_commit()
+    assert probe() == ""
+    _wj(tmp_path / cells.gatec_name(0), {"git_commit": head})
+    assert probe() == ""
+    _wj(tmp_path / cells.r_train_name(7), {"git_commit": "0000000"})
+    assert probe() == cells.r_train_name(7)
 
 
 def test_inline_returns_only_the_exit_code():
@@ -1230,6 +1272,14 @@ def test_watcher_does_not_say_safe_while_workers_still_run(tmp_path):
     for left in ("py 3|ch 1", "py 0|ch 1", "py 1|ch 0"):
         _, calls, crashes = _watch(tmp_path / left[3], PAUSED.replace("py 0|ch 0", left), rounds=2)
         assert calls == [] and crashes == "0", left
+
+
+@needs_bash
+def test_a_deliberate_stop_is_pushed_even_while_the_pause_file_exists(tmp_path):
+    """A gate failure or a pre-flight question hidden behind "paused, safe to shut down"."""
+    s = PAUSED.split("|2026")[0] + "|2026-12-23 09:00:00 STOP: Gate R (search) failed"
+    code, calls, _ = _watch(tmp_path, s, rounds=1)
+    assert code == 3 and calls == ["push EXP-091: chain stopped"]
 
 
 @needs_bash

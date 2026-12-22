@@ -56,13 +56,16 @@ for i in $(seq 1 "$ROUNDS"); do
     [ -n "$boot" ] && echo "$boot" > "$STATE/boot"
     dead=0
     case "$s" in *"|py 0|ch 0|"*) dead=1;; esac
+    # A stage that exited non-zero (a python crash) is a crash; any other STOP is deliberate, and
+    # is pushed even while paused (a failed gate or the pre-flight question must reach Michael).
+    case "$s" in *"STOP: stage "*" failed"*) ;; *STOP*) echo "CHAIN STOPPED"; finish 3 "EXP-091: chain stopped" "$s";; esac
     case "$s" in
       *"|pause True|"*)
         if [ "$dead" -eq 1 ]; then
           echo "PAUSED, stopped"
           if [ ! -e "$STATE/paused_pushed" ]; then
             touch "$STATE/paused_pushed"
-            push "EXP-091: paused, safe to shut down" "The chain and every python process have stopped. Run resume091.ps1 (or ask Claude) to continue."
+            push "EXP-091: paused, safe to shut down" "The chain and every python process have stopped. To continue, ask Claude, or run: powershell -NoProfile -ExecutionPolicy Bypass -File $DIR\\resume091.ps1"
           fi
         else
           echo "PAUSE REQUESTED, still stopping"
@@ -71,8 +74,6 @@ for i in $(seq 1 "$ROUNDS"); do
         continue;;
       *) rm -f "$STATE/paused_pushed";;
     esac
-    # A stage that exited non-zero (a python crash) is a crash; any other STOP is deliberate.
-    case "$s" in *"STOP: stage "*" failed"*) ;; *STOP*) echo "CHAIN STOPPED"; finish 3 "EXP-091: chain stopped" "$s";; esac
     case "$dead" in 1)
       if [ -n "$last" ] && [ -n "$boot" ] && [ "$boot" != "$last" ]; then
         echo "REBOOTED ($last -> $boot), not a crash"

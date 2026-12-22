@@ -249,7 +249,9 @@ def reported(e87_out, e88_out, tr, mine, counts, pre) -> list[str]:
     for _, k in cells.CLAIMS:
         lines.append(f"  {_kind_label(k)} optimality {st.mean(mine[k][s]['optimality'] for s in SEEDS):.4f}"
                      f"  mean steps {st.mean(mine[k][s]['mean_steps'] for s in SEEDS):.2f}")
-    lines.append(f"  training: loss_last {st.mean(tr[s]['loss_last'] for s in SEEDS):.4f}  "
+    # A seed killed between its last checkpoint and its record resumes with no loss to report.
+    loss = [tr[s]["loss_last"] for s in SEEDS if tr[s]["loss_last"] is not None]
+    lines.append(f"  training: loss_last {st.mean(loss or [float('nan')]):.4f} ({len(loss)} of 12)  "
                  f"encoder drift {st.mean(float(tr[s]['encoder_drift']) for s in SEEDS):.4f}  "
                  f"s/update {st.mean(tr[s]['s_per_update'] for s in SEEDS):.3f} (D40k "
                  f"{st.mean(d40t[s]['s_per_update'] for s in SEEDS):.3f}); pre-flight "
