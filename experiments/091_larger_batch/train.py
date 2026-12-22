@@ -6,7 +6,8 @@ and a record at 40,000. No midpoint. Training is EXP-086's own `train_to`.
 Pause (spec section 4): when the stop file `cells.pause_file()` exists, each worker stops right
 after its next checkpoint (train_judge logs "update N: ..." just after saving the checkpoint at
 N + 1) by raising PAUSED, unless that checkpoint is the leg's last update (a leg resumed at its
-end would return from `train_to` without a loss). The main process then cancels the seeds not yet
+end would return from `train_to` without a loss); a stop file present at a seed's start or at a leg
+boundary stops it there. The main process then cancels the seeds not yet
 started, waits for the running ones to reach a checkpoint, and exits PAUSE_EXIT. A relaunch
 resumes every seed from its checkpoint.
 
@@ -40,7 +41,7 @@ def _load(name, path):
 
 gatec = _load("exp091_gatec", HERE / "gatec.py")
 cells, g81 = gatec.cells, gatec.g81
-t86 = _load("exp086_train_for_90", cells.c87.E86 / "train.py")
+t86 = _load("exp086_train_for_91", cells.c87.E86 / "train.py")
 c75, t75 = t86.c75, t86.t75
 
 from neuromorphic.envs.cube import N_ACTIONS  # noqa: E402
@@ -63,6 +64,13 @@ def pause_log(leg_end, *, echo=print):
     return log
 
 
+def _check_pause(state_path) -> None:
+    """Raise PAUSED before work that would not reach a checkpoint for a while: at a seed's start
+    (a queued seed the pool had already handed to a worker) and between legs."""
+    if cells.pause_file().exists():
+        raise RuntimeError(f"{PAUSED} at update {json.loads(state_path.read_text())['update']}")
+
+
 def run(seed, device, out=cells.OUT, *, batch=None, sync_every=None, probe_every=None,
         draws=None, src_root=None) -> list:
     torch.set_num_threads(1)
@@ -72,6 +80,7 @@ def run(seed, device, out=cells.OUT, *, batch=None, sync_every=None, probe_every
     if not gatec.passed(seed, out) or not state_path.exists():
         raise SystemExit(f"seed {seed} has no passing Gate C record and start in {out}")
     continued_from = json.loads((out / cells.gatec_name(seed)).read_text())["continued_from"]
+    _check_pause(state_path)
     exclude, probe, distance = gatec.sets(seed)
     src_root = cells.E75_OUT if src_root is None else Path(src_root)
     batch = batch or cells.BATCH
@@ -83,6 +92,7 @@ def run(seed, device, out=cells.OUT, *, batch=None, sync_every=None, probe_every
                 else (out / cells.record_name(n, seed)).exists())
         if done:
             continue
+        _check_pause(state_path)
         at = json.loads(state_path.read_text())["update"]
         if at > n:
             raise SystemExit(f"{state_path}: checkpoint is at update {at}, past leg end {n}, and "

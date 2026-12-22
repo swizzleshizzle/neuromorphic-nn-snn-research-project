@@ -44,7 +44,7 @@ train = _load("exp091_train", HERE / "train.py")
 gatec = train.gatec
 cells, g81 = gatec.cells, gatec.g81
 sets88 = gatec.gatec88.sets_mod
-e87 = _load("exp087_evaluate_for_90", cells.c88.E87 / "evaluate.py")
+e87 = _load("exp087_evaluate_for_91", cells.c88.E87 / "evaluate.py")
 e75 = e87.e75
 outcomes, true_optimality = e87.outcomes, e87.true_optimality
 

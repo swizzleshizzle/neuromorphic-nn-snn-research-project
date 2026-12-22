@@ -40,7 +40,7 @@ evaluate = _load("exp091_evaluate", HERE / "evaluate.py")
 train = evaluate.train
 gatec, cells, g81, t86 = train.gatec, train.cells, train.g81, train.t86
 c88 = cells.c88
-gater87 = _load("exp087_gater_for_90", cells.c88.E87 / "gater.py")
+gater87 = _load("exp087_gater_for_91", cells.c88.E87 / "gater.py")
 tensor_mismatches = gater87.tensor_mismatches
 same_cell = gater87.same_cell
 

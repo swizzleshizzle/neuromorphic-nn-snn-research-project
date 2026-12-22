@@ -1,6 +1,6 @@
 # EXP-091 design: does a larger batch keep paying for the two-move judge?
 
-Status: draft, awaiting Michael's approval. Michael chose option 2 on #32 in chat on 2026-12-22
+Status: approved 2026-12-22 ("approved, build it and run it"). Michael chose option 2 on #32 in chat on 2026-12-22
 ("go with option 2, write the spec"): two-move targets at a larger batch. Every design choice below
 that is not a quote from Michael is marked as my call.
 

@@ -65,7 +65,8 @@ and `test_encoder_seam.py` are cheap once their slow-marked tests are deselected
 1653 2026-12-05 (EXP-087 code),
 1763 2026-12-08 (EXP-088 code),
 1856 2026-12-15 (EXP-089 code and review fixes),
-**1948 as of 2026-12-19 (1919 not slow, 29 slow; EXP-090 code)**, verified by `--collect-only`. The `dashboard/` JS app is separate: **88 vitest + 2 Playwright e2e**, run with `npx vitest run` and `npx playwright test` from `dashboard/`.
+1948 2026-12-19 (EXP-090 code),
+**2057 as of 2026-12-22 (2028 not slow, 29 slow; EXP-091 code)**, verified by `--collect-only`. The `dashboard/` JS app is separate: **88 vitest + 2 Playwright e2e**, run with `npx vitest run` and `npx playwright test` from `dashboard/`.
 
 **A chunking that actually works.** The `tests/training` remainder is ~837 s and
 **cannot** fit in one call at any timeout, so background it deliberately and let

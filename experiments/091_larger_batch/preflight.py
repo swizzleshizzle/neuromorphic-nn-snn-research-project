@@ -1,10 +1,11 @@
-"""EXP-091 timing pre-flight (spec section 10). Two-move targets at batch 444 are new, so their cost
-is unmeasured (expected about 9.5 s per update). Seed 0 of D444 runs 100 updates from its update-32,000 start with seeds 1 to 3
-alongside (4 processes, the training load), each from a temporary copy of its start, so the arm
-folder is never advanced; the updates are thrown away. `launch_ok` is False when seed 0 takes
-more than 13 s per update (training over about 3.6 days), and the chain then stops and asks
-Michael; if he approves, an override file `exp091_preflight_approved.txt` in the outputs folder
-lets the chain past the stop. The record is written once and kept: a relaunch never re-measures.
+"""EXP-091 timing pre-flight (spec section 10). Two-move targets at batch 444 are new, so their
+cost is unmeasured (expected about 9.5 s per update). Seed 0 of D444 runs 100 updates from its
+update-32,000 start with seeds 1 to 3 alongside (4 processes, the training load), each from a
+temporary copy of its start, so the arm folder is never advanced; the updates are thrown away.
+`launch_ok` is False when seed 0 takes more than 13 s per update (training over about 3.6 days),
+and the chain then stops and asks Michael; if he approves, an override file
+`exp091_preflight_approved.txt` in the outputs folder lets the chain past the stop. The record is
+written once and kept: a relaunch never re-measures.
 
 Usage (laptop, repo root, PYTHONPATH=src, after Gate C):
     python -u experiments/091_larger_batch/preflight.py --device cpu

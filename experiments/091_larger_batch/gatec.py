@@ -2,9 +2,8 @@
 checkpoint files: judge, target network, optimizer, and state.json with both RNG streams) into
 EXP-091's own arm folder, and check the copy. D444 continues from that copy, so it starts exactly
 where EXP-088's D40k started. `judge.pt` and `state.json` must also equal
-the git-tracked files
-(EXP-088's `tracked_bad`), so a laptop whose working files drifted from the commit cannot pass.
-EXP-087's and EXP-088's folders are never written.
+the git-tracked files (EXP-088's `tracked_bad`), so a laptop whose working files drifted from the
+commit cannot pass. EXP-087's and EXP-088's folders are never written.
 
 Spec: docs/superpowers/specs/2026-12-22-exp091-larger-batch-design.md, section 5.
 
