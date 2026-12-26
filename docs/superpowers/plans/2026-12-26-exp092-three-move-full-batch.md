@@ -30,6 +30,19 @@
 - A copy killed between its checkpoint and its log entry restarts from the leg's start (recorded). Cost: up to 1,000 updates.
 - Inputs are built from an earlier commit than the run, so the one-commit rule covers desktop records only; inputs are held by the manifest.
 - The laptop fallback (spec section 9) is not built now: it is EXP-091's drivers with the target depth and sets changed, and is built only if a gate sends the run there. Cost if wrong: about a session of delay then.
+- A child process that raises is a crash (stop, ask), never "the GPU does not repeat". Only two finished copies that differ fail Gate D or X. Cost if wrong: a config fault would send the run to the laptop.
+- The 95% interval is the paired t interval, mean +/- 2.201 sd / sqrt(12). No scipy; the claims keep the exact sign-flip test. Cost if wrong: a reported line.
+- The launcher refuses while any `blender.exe` runs (BAP renders, per BAP's own runner). Cost if wrong: another program's GPU use slows the run.
+- `claim()` and the verdict rows take differences only, so the laptop path can reuse them.
+
+## Interfaces
+
+- **Exit codes** (`proc.py`): 0 done, 3 paused, 5 mismatch, 6 gate failed (desktop out), 7 stop and ask, anything else a crash.
+- **Latch:** `outputs/MISMATCH.json`, written on exit 5. Every stage refuses while it exists.
+- **Checkpoints per leg from S to E:** `cells.checkpoints(S, E)` gives S+1, S+251, S+501, S+751, E. Each check is `{"update", "hash": {judge, jt, opt, walk, generator}, "batches"}`, where `batches` is a running sha256 over every batch since the previous checkpoint.
+- **Records in `outputs/`:** `exp092_gateB.json`, `exp092_gateE.json`, `exp092_gatec_s{s}.json`, `exp092_gateD.json`, `exp092_preflight.json`, `exp092_X_{arm}_s{s}_u{end}.json`, `exp092_{arm}_u40000_s{s}.json`, `exp092_J4V-{judge}_{rand|d11|d9}_s{s}.json`, `exp092_H_J4V-{judge}_rand_s{s}.json`.
+- **Inputs in `outputs/inputs/`:** `start_s{s}/`, `exp092_bundle_s{s}.json`, `exp092_cubes_s{s}.json`, `exp092_walks_s{s}.json`, `exp092_bfs_ref.json`. Hash list: `inputs_manifest.json` beside the drivers. Memory result: `gatem.json` beside the drivers.
+- **Trust chain for files made on the desktop:** the handover copies the three `.pt` files byte for byte and changes only `state.json`; its GPU generator state is made in two processes and compared. Each leg hashes its start at load and at exit against the last matched hash. Each search does the same with its judge.
 
 ## Review Focus
 

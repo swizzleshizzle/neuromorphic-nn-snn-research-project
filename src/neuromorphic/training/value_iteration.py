@@ -391,7 +391,7 @@ def _save_checkpoint(ckpt_dir, judge, jt, opt, next_update, rng, generator, prob
 
 def train_judge(judge, arm, *, n_updates, batch, max_len, n_actions, exclude, probe, seed,
                 sync_every, probe_every, draws, ckpt_dir, log=print, device="cpu",
-                target_depth=1):
+                target_depth=1, on_batch=None):
     """Resumable approximate value iteration. Deterministic given `seed`: one
     `random.Random(seed)` drives the walks and one `torch.Generator().manual_seed(seed)` drives
     the stochastic encoding. Each probe pass uses its OWN `torch.Generator().manual_seed(seed)`
@@ -412,6 +412,10 @@ def train_judge(judge, arm, *, n_updates, batch, max_len, n_actions, exclude, pr
     `target_depth` (EXP-086): 1 is bellman_targets, unchanged; 2 is two_move_targets; 3 is
     three_move_targets (EXP-089). It is not
     stored in the checkpoint, so the caller passes the same value on every resume.
+
+    `on_batch` (EXP-092), when given, is called as `on_batch(update, states)` after each step and
+    before that update's checkpoint, with the very list the step trained on. It must not change
+    the list or draw from any generator used here.
     """
     ckpt_dir = Path(ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -453,6 +457,8 @@ def train_judge(judge, arm, *, n_updates, batch, max_len, n_actions, exclude, pr
         ml = max_len(update) if callable(max_len) else max_len
         states = random_walk_states(batch, ml, rng, n_actions, exclude)
         loss_last = train_step(judge, jt, opt, states, n_actions, generator, draws, target_depth)
+        if on_batch is not None:
+            on_batch(update, states)
         if update % probe_every == 0 or update == n_updates - 1:
             probe_result = probe_judge(judge, probe, torch.Generator().manual_seed(seed))
             probes.append(probe_result)
