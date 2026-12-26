@@ -474,3 +474,30 @@ def test_train_judge_target_depth_3_trains_differently_and_deterministically(tmp
     a, b, c = run(3, "a"), run(3, "b"), run(2, "c")
     assert all(torch.equal(a[k], b[k]) for k in a)
     assert any(not torch.equal(a[k], c[k]) for k in a)
+
+
+def test_on_batch_sees_every_trained_batch_and_changes_nothing(tmp_path, monkeypatch):
+    """EXP-092's hook: a hook called before the step, on a copy drawn separately, or only at
+    checkpoints would let the logged cubes differ from the trained ones; one that draws from a
+    generator would change the run."""
+    kw = dict(n_updates=4, batch=5, max_len=6, n_actions=N_ACTIONS, exclude=set(),
+              probe=[(apply_move(SOLVED, 0), 1)], seed=3, sync_every=2, probe_every=3, draws=1,
+              log=lambda m: None, target_depth=2)
+    events = []
+    real = vi.train_step
+
+    def spy(judge, jt, opt, states, *a, **k):
+        out = real(judge, jt, opt, states, *a, **k)
+        events.append(("step", list(states)))
+        return out
+    monkeypatch.setattr(vi, "train_step", spy)
+
+    vi.train_judge(_judge(), "W", ckpt_dir=tmp_path / "plain", **kw)
+    plain = [s for _, s in events]
+    events.clear()
+    vi.train_judge(_judge(), "W", ckpt_dir=tmp_path / "hook",
+                   on_batch=lambda u, s: events.append((u, list(s))), **kw)
+    assert [e[0] for e in events] == ["step", 0, "step", 1, "step", 2, "step", 3]
+    assert [s for u, s in events if u != "step"] == plain
+    for f in ("judge.pt", "jt.pt", "opt.pt", "state.json"):
+        assert (tmp_path / "plain" / f).read_bytes() == (tmp_path / "hook" / f).read_bytes(), f
