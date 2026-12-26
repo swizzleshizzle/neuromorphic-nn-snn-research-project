@@ -5,7 +5,7 @@ both arms; both arms must end at EXP-088's D40k walk state. Gate H: every record
 replayed from the VPS's own copy of the cubes, and the 6 repeated random cells must equal their
 first runs move for move. Inputs: the VPS's own files against the manifest.
 
-Usage (VPS, repo root, PYTHONPATH=src, after copying the desktop's records here; about 1 minute
+Usage (VPS, repo root, PYTHONPATH=src, after copying the desktop's records here; about 95 s
 per seed for Gate V):
     python -u experiments/092_three_move_full_batch/verify.py --gate-v --seeds 0 1 2 3 4 5
 """

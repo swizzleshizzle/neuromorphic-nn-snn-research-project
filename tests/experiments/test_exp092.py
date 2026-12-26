@@ -569,3 +569,27 @@ def test_a_gpu_process_refuses_to_run_without_the_deterministic_settings(monkeyp
                         lambda cmd, cwd, env: seen.update(env) or type("R", (), {"returncode": 0}))
     assert proc.spawn("leg.py", "--x") == 0
     assert all(seen[k] == v for k, v in proc.GPU_ENV.items())
+
+
+def test_a_copy_damaged_while_paused_starts_its_leg_again(world, monkeypatch, pause_path):
+    """Its update number still matches, so only the content hash can refuse to continue from it.
+    Continuing would fail the twin check and discard a healthy run."""
+    real, n = inputs.ckpt_hashes, [0]
+
+    def hashes(ck):
+        if Path(ck).name == "ck":
+            n[0] += 1
+            if n[0] == 1:
+                pause_path.write_text("x")
+        return real(ck)
+    monkeypatch.setattr(inputs, "ckpt_hashes", hashes)
+    with pytest.raises(proc.Stop):
+        twin.run("cpu")
+    p = cells.twin_dir("D2g", SEED, 7) / "a" / "ck" / "jt.pt"
+    sd = torch.load(p)
+    sd["head.0.bias"].view(torch.int32)[0] ^= 1
+    torch.save(sd, p)
+    pause_path.unlink()
+    twin.run("cpu")
+    assert real(cells.arm_dir("D2g", SEED)) == straight("D2g", world)
+    assert next(r for r in legs_done("D2g") if r["end"] == 7)["restarts"] == [1, 0]

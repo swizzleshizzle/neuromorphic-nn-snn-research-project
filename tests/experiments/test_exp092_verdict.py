@@ -563,3 +563,40 @@ def test_a_stage_refuses_records_from_another_commit():
     with pytest.raises(proc.Stop) as e:
         run.run("gatem", "cpu")
     assert e.value.code == proc.ASK and "another commit" in str(e.value)
+
+
+def test_a_latch_stops_every_stage_before_it_runs():
+    proc.mismatch("x")
+    for stage in run.STAGES:
+        with pytest.raises(proc.Stop) as e:
+            run.run(stage, "cpu")
+        assert e.value.code == proc.MISMATCH, stage
+
+
+def test_a_cell_searches_with_exp088s_settings(real_inputs, monkeypatch):
+    """Two cubes can come out alike with revisits allowed, so the settings are pinned directly."""
+    class Seen(Exception):
+        pass
+    got = {}
+
+    def ev(agent, head, states, **k):
+        got.update(k, n=len(states))
+        raise Seen
+    monkeypatch.setattr(search, "evaluate_lookahead", ev)
+    with pytest.raises(Seen):
+        search.run_cell("D40k", "rand", 5, "cpu")
+    assert (got["mode"], got["k"], got["k_goal"], got["no_revisit"], got["depth"], got["n"]) == (
+        "C", 4, 4, True, 14, 203)
+    assert got["rng_seed"] == got["imag_seed"] == got["generator"].initial_seed()
+
+
+def test_a_claimed_length_must_be_where_the_moves_first_solve(sets, monkeypatch):
+    """Solved at 14, with 4 turns that undo themselves after it, and claimed as 18."""
+    d = sets["rand"]
+    monkeypatch.setattr(search, "cell_states", lambda k, s: (d["states"][:1], [14], 14))
+    r = {"kind": "rand", "seed": 0, "n": 1, "budget": 31, "moves": [d["win"][0] + "0000"],
+         "per_state_steps": [18], "solved": 1, "success_rate": 1.0,
+         "set_sha256": inputs.json_sha([list(d["states"][0])])}
+    assert verify.replay_cell(r) == ["cube 0: claims 18, the moves give 14"]
+    r.update(moves=[d["win"][0]], per_state_steps=[14])
+    assert verify.replay_cell(r) == []

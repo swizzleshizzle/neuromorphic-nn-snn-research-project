@@ -10,7 +10,7 @@ also needs a yes first.
    and commit it. Neither passes: the laptop fallback (spec section 9), which is not built yet.
 2. **Laptop, about 30 minutes, plugged in:** pull this commit, run `prepare.py`, copy
    `outputs/inputs/` to the same folder on the VPS.
-3. **VPS:** check the load first. Run `walks.py` (about 1 minute per seed), then `manifest.py`. Commit
+3. **VPS:** check the load first. Run `walks.py` (about 95 s per seed, 19 minutes), then `manifest.py`. Commit
    `inputs_manifest.json` and everything in `outputs/inputs/` with `git add -f`, except `jt.pt` and
    `opt.pt`, which stay untracked. Push.
 4. **Desktop, after go:** pull into `D:\gpu083\repo`; copy each `outputs/inputs/start_s*/jt.pt` and

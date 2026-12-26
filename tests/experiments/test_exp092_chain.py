@@ -177,3 +177,25 @@ def test_done_runs_the_vps_checks_and_pushes_the_verdict(tmp_path, finish_code, 
                                finish_code=finish_code)
     assert code == want and len(pushes) == 1
     assert ("verdict ::" in pushes[0]) == (want == 0)
+
+
+@pytest.mark.parametrize("bad_seed,code", [(None, 0), ("3", 1), ("9", 1)])
+def test_finish_replays_every_seed_and_stops_if_either_half_fails(tmp_path, bad_seed, code):
+    """Two background halves: a failure in one must not be hidden by the other."""
+    e = tmp_path / "experiments" / "092_three_move_full_batch" / "outputs"
+    e.mkdir(parents=True)
+    py = tmp_path / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text(f"""#!/usr/bin/env bash
+echo "$@" >> {tmp_path}/calls
+case "$*" in *aggregate.py) echo "VERDICT: X"; exit 0;; esac
+case " $* " in *" {bad_seed} "*) exit 1;; esac
+""")
+    py.chmod(0o755)
+    r = subprocess.run(["bash", str(EXP / "finish092.sh")], capture_output=True, text=True,
+                       timeout=60, env={**os.environ, "FINISH092_REPO": str(tmp_path),
+                                        "FINISH092_NO_COPY": "1"})
+    calls = (tmp_path / "calls").read_text()
+    seeds = re.findall(r"--seeds ([\d ]+)", calls)
+    assert sorted(int(s) for x in seeds for s in x.split()) == list(range(12))
+    assert r.returncode == code and ("VERDICT: X" in r.stdout) == (code == 0)
