@@ -1,6 +1,6 @@
 # EXP-092 design: do three-move targets pay at the full batch?
 
-Status: **DRAFT, waiting for Michael's approval. Nothing is built.** On 2026-12-26 Michael chose
+Status: **APPROVED by Michael in chat on 2026-12-26 ("Yea build it"), for the build. The desktop needs a separate go.** On 2026-12-26 Michael chose
 three-move targets at batch 222 on #33, on the desktop's RX 9070 XT, relayed by the Project Manager
 session ("I'm totally down with using the GPU on my desktop for more runs"). The memory gate, the
 corruption check, the retrained reference and the laptop fallback were asked for in the same
