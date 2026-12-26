@@ -99,6 +99,11 @@ GATE_D = "exp092_gateD.json"
 PREFLIGHT = "exp092_preflight.json"
 
 
+def go_file() -> Path:
+    """Exists only on Michael's own word; nothing runs on the GPU without it."""
+    return Path(os.environ.get("EXP092_GO_FILE", r"D:\gpu083\go092.txt"))
+
+
 def pause_file() -> Path:
     return Path(os.environ.get("EXP092_PAUSE_FILE", PAUSE_FILE_DEFAULT))
 

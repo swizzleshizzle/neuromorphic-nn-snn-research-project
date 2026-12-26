@@ -24,8 +24,9 @@ inputs = cells.load("exp092_inputs", HERE / "inputs.py")
 proc = cells.load("exp092_proc", HERE / "proc.py")
 handover = cells.load("exp092_handover", HERE / "handover.py")
 gates = cells.load("exp092_gates", HERE / "gates.py")
+manifest = cells.load("exp092_manifest", HERE / "manifest.py")
 
-STAGES = {"gatem": lambda dev: gates.gate_m(), "gateb": gates.gate_b, "gatee": gates.gate_e,
+STAGES = {"inputs": lambda dev: inputs.check(manifest.files()), "gatem": lambda dev: gates.gate_m(), "gateb": gates.gate_b, "gatee": gates.gate_e,
           "gatec": handover.run, "gated": gates.gate_d, "preflight": gates.preflight,
           "train": gates.twin.run, "search": gates.search.run}
 
@@ -39,11 +40,23 @@ def check_commit() -> None:
         raise proc.Stop(proc.ASK, f"{len(old)} records come from another commit, first {old[0]}")
 
 
+def check_stamps(device) -> None:
+    """The aggregator refuses a record from another device or without the deterministic settings;
+    find that out now, not after days of training."""
+    for p in sorted(Path(cells.OUT).glob("exp092_*.json")):
+        r = json.loads(p.read_text())
+        if r["device"] != str(device) or r["deterministic"] is not True:
+            raise proc.Stop(proc.ASK, f"{p.name} ran on {r['device']}, deterministic "
+                                      f"{r['deterministic']}")
+
+
 def run(stage, device) -> None:
     proc.check_latch()
     proc.check_pause()
     check_commit()
+    proc.setup(device)  # this process stamps the gate records, so it needs the settings too
     STAGES[stage](device)
+    check_stamps(device)
     print(f"stage {stage} done", flush=True)
 
 
@@ -52,6 +65,8 @@ def main() -> None:
     ap.add_argument("--stage", required=True, choices=tuple(STAGES))
     ap.add_argument("--device", default=cells.DEVICE)
     a = ap.parse_args()
+    if a.device != "cpu" and not cells.go_file().exists():
+        raise proc.Stop(proc.ASK, "no go file; Michael has not said go")
     run(a.stage, a.device)
 
 

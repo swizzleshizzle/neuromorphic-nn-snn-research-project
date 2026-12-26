@@ -5,4 +5,7 @@ $n = @(Get-CimInstance Win32_Process | Where-Object { ($_.Name -match "powershel
 if ($n -gt 0) { "still running or still stopping ($n processes); nothing changed, try again shortly"; exit 1 }
 if (@(Get-Process -Name "blender" -ErrorAction SilentlyContinue).Count -gt 0) { "REFUSED: Blender is running; still paused"; exit 1 }
 if (Test-Path $f) { Remove-Item $f }
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "launch092.ps1")
+$r = "$(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "launch092.ps1"))"
+$r
+# Not started: stay paused, so the watcher does not take the idle PC for a dead run.
+if ($r -notmatch "LAUNCHED rv=0") { Set-Content -Path $f -Value "still paused: $r"; exit 1 }

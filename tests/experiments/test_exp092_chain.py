@@ -25,7 +25,7 @@ CHAIN = code("chain092.ps1")
 def test_the_stages_run_in_spec_order_and_all_exist():
     m = re.search(r"foreach \(\$s in @\((.*?)\)\)", CHAIN)
     stages = re.findall(r'"(\w+)"', m.group(1))
-    assert stages == ["check", "gatem", "gateb", "tests", "gatee", "gatec", "gated", "preflight",
+    assert stages == ["check", "inputs", "gatem", "gateb", "tests", "gatee", "gatec", "gated", "preflight",
                       "train", "search"]
     src = (EXP / "run.py").read_text()
     for s in stages:
@@ -51,6 +51,16 @@ def test_launch_refuses_beside_a_render_or_a_second_chain():
         assert launch.index(what) < create, what
 
 
+def test_an_unclean_restart_is_never_relaunched_without_michael():
+    launch, resume, status = code("launch092.ps1"), code("resume092.ps1"), code("status092.ps1")
+    i = launch.index('restart (dirty|unknown)')
+    assert i < launch.index("crash_ok092.txt") < launch.index("Invoke-CimMethod")
+    assert "launch092.ps1" in resume and "Invoke-CimMethod" not in resume
+    # A crash line is only excused by a shutdown Windows announced before it.
+    assert "$_.Id -eq 1074 -and $_.TimeCreated -le $logged" in status
+    assert '$why -eq "clean" -and $last -match "STOP: (CRASH|tests failed)"' in status
+
+
 def test_the_chain_sets_the_deterministic_environment_before_python():
     import importlib.util
     spec = importlib.util.spec_from_file_location("p92", EXP / "proc.py")
@@ -73,6 +83,9 @@ def test_every_stop_is_seen_by_the_watcher_and_a_pause_is_not_one():
 
 
 def test_the_check_stage_requires_exactly_the_tested_pair_at_2133():
+    """Two sticks at 2133 can still be the pair that failed, so slot and serial must match."""
+    assert '.sticks' in CHAIN and "$_.DeviceLocator.Trim()" in CHAIN and "$_.SerialNumber" in CHAIN
+    assert re.search(r'if \(\$tested -ne \$here\) \{ Say "STOP:', CHAIN)
     assert "$dimms.Count -ne 2" in CHAIN and "ConfiguredClockSpeed -ne 2133" in CHAIN
 
 
@@ -155,8 +168,32 @@ def test_a_stop_is_pushed_once_and_never_relaunched(tmp_path, restart):
 def test_a_pause_is_quiet_until_the_gpu_is_free_and_survives_a_restart(tmp_path):
     code, _, pushes, launches = watch(
         tmp_path, st(pause="True"), st(pause="True", last="PAUSED during stage train", **DEAD),
-        st(pause="True", restart="dirty", **DEAD))
+        st(pause="True", restart="clean", last="PAUSED during stage train", **DEAD))
     assert (code, launches, len(pushes)) == (5, 0, 1) and "GPU is free" in pushes[0]
+
+
+@pytest.mark.parametrize("restart,last", [
+    ("dirty", "stage search"), ("dirty", "PAUSED during stage train"), ("unknown", "stage search"),
+    ("same", "stage search")])
+def test_a_death_during_a_pause_is_not_reported_as_a_pause(tmp_path, restart, last):
+    """A blue screen while a search cell was finishing read as "paused, the GPU is free"."""
+    code, _, pushes, launches = watch(tmp_path, st(pause="True", restart=restart, last=last, **DEAD))
+    assert (code, launches, len(pushes)) == (4, 0, 1) and "GPU is free" not in pushes[0]
+
+
+def test_a_planned_restart_before_the_pause_took_hold_stays_quiet(tmp_path):
+    code, _, pushes, launches = watch(tmp_path, st(pause="True", restart="clean", **DEAD))
+    assert (code, launches, len(pushes)) == (5, 0, 1) and "GPU is free" in pushes[0]
+
+
+def test_a_crash_line_written_by_a_planned_shutdown_relaunches(tmp_path):
+    s = st(restart="clean", last="ENDED BY SHUTDOWN: CRASH in stage train (exit 1)", **DEAD)
+    assert watch(tmp_path, s)[0::3] == (5, 1)
+
+
+def test_a_failed_launch_is_not_pushed_as_continued(tmp_path):
+    _, _, pushes, _ = watch(tmp_path, st(restart="clean", **DEAD), launch="LAUNCHED rv=8 pid=")
+    assert len(pushes) == 1 and "waiting to continue" in pushes[0]
 
 
 def test_an_unreachable_desktop_is_not_a_crash(tmp_path):

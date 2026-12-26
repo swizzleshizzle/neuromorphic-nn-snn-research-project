@@ -3,7 +3,8 @@
 # $WATCH092_ROUNDS rounds (default 11, under the 2 hours background commands survive here).
 #   - chain done: run finish092.sh, push the verdict, exit 0 (6 if the finish failed).
 #   - a STOP line (mismatch, failed gate, question, crash): push it once, exit 3. Never relaunch.
-#   - pause file present: never relaunch; push once when everything has stopped.
+#   - pause file present: never relaunch; push once when everything has stopped. A death or an
+#     unclean restart during a pause is pushed as that (exit 4), never as a quiet pause.
 #   - no process, no STOP: after a restart Windows recorded as planned, relaunch (it continues from
 #     the last matched leg). After anything else push and exit 4, because on this machine a crash
 #     is evidence about the memory, and Michael decides.
@@ -51,7 +52,10 @@ for i in $(seq 1 "$ROUNDS"); do
     esac
     dead=0; case "$s" in *"|py 0|ch 0|"*) dead=1;; esac
     case "$s" in
+      *"|pause True|restart dirty|"*|*"|pause True|restart unknown|"*)
+        [ "$dead" -eq 1 ] && finish 4 "EXP-092: the PC went down uncleanly while paused" "$s";;
       *"|pause True|"*)
+        case "$s" in *PAUSED*|*"|restart clean|"*) ;; *) [ "$dead" -eq 1 ] && finish 4 "EXP-092: the run died before it paused" "$s";; esac
         [ "$dead" -eq 1 ] && once paused_pushed "EXP-092: paused, the GPU is free" "Everything has stopped. To continue, ask Claude, or run resume092.ps1 in $DIR";;
       *)
         rm -f "$STATE/paused_pushed"
@@ -60,7 +64,7 @@ for i in $(seq 1 "$ROUNDS"); do
             *"|restart clean|"*)
               r=$(ssh -n -o ConnectTimeout=20 -o BatchMode=yes "$HOST" "$PS\\launch092.ps1" 2>&1 | tr -d '\r'); echo "$r"
               case "$r" in
-                LAUNCHED*) rm -f "$STATE/refused_pushed"; push "EXP-092: continued after a planned restart" "$r";;
+                LAUNCHED\ rv=0*) rm -f "$STATE/refused_pushed"; push "EXP-092: continued after a planned restart" "$r";;
                 *) once refused_pushed "EXP-092: waiting to continue after a planned restart" "$r";;
               esac;;
             *) echo "DIED"; finish 4 "EXP-092: the run died, not relaunching" "$s";;

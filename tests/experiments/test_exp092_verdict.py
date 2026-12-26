@@ -189,7 +189,8 @@ def _builder(sets):
     return build
 
 
-GOOD_M = {"pass": True, "errors": 0, "passes": 4, "pair": "A2+B2", "speed": 2133}
+GOOD_M = {"pass": True, "errors": 0, "passes": 4, "pair": "A2+B2", "speed": 2133,
+          "sticks": ["DIMM_A2 1", "DIMM_B2 2"]}
 
 
 def edit(name, fn):
@@ -336,7 +337,8 @@ def test_a_record_from_the_wrong_run_is_refused(built, name, kw):
 
 
 @pytest.mark.parametrize("kw", [{"errors": 1}, {"passes": 3}, {"pair": "all four"}, {"pass": False},
-                                {"speed": 3600}, {"errors": None}])
+                                {"speed": 3600}, {"errors": None}, {"sticks": None},
+                                {"sticks": ["DIMM_A2 1"]}])
 def test_gate_m_refuses_anything_but_a_clean_pair(kw):
     assert gates.gate_m_bad(GOOD_M) == [] and gates.gate_m_bad(None)
     assert gates.gate_m_bad({**GOOD_M, **kw})
@@ -600,3 +602,58 @@ def test_a_claimed_length_must_be_where_the_moves_first_solve(sets, monkeypatch)
     assert verify.replay_cell(r) == ["cube 0: claims 18, the moves give 14"]
     r.update(moves=[d["win"][0]], per_state_steps=[14])
     assert verify.replay_cell(r) == []
+
+
+def _fake_gpu(monkeypatch):
+    monkeypatch.setattr(proc, "setup_device", lambda n: torch.device(n))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: "AMD Radeon RX 9070 XT")
+    for k, v in proc.GPU_ENV.items():
+        monkeypatch.setenv(k, v)
+
+
+def test_records_the_main_process_stamps_pass_the_aggregators_check(monkeypatch):
+    """The gate records are stamped by run.py's own process. Without the deterministic settings
+    there, every healthy GPU run ended with no verdict."""
+    _fake_gpu(monkeypatch)
+    monkeypatch.setitem(run.STAGES, "gateb",
+                        lambda dev: wj(cells.GATE_B, {"pass": True, **proc.stamp(dev)}))
+    was = torch.are_deterministic_algorithms_enabled()
+    assert was is False
+    try:
+        run.run("gateb", "cuda")
+    finally:
+        torch.use_deterministic_algorithms(was)
+    agg.on_the_gpu([json.loads((cells.OUT / cells.GATE_B).read_text())])
+
+
+@pytest.mark.parametrize("kw", [{"deterministic": False}, {"device": "cuda"}])
+def test_a_record_the_aggregator_would_refuse_stops_the_stage(monkeypatch, kw):
+    monkeypatch.setitem(run.STAGES, "gateb",
+                        lambda dev: wj(cells.GATE_B, {**proc.stamp(dev), **kw}))
+    with pytest.raises(proc.Stop) as e:
+        run.run("gateb", "cpu")
+    assert e.value.code == proc.ASK
+
+
+def test_run_py_itself_refuses_the_gpu_without_the_go_file(monkeypatch, tmp_path):
+    ran = []
+    monkeypatch.setattr(run, "run", lambda *a: ran.append(a))
+    monkeypatch.setenv("EXP092_GO_FILE", str(tmp_path / "go"))
+    monkeypatch.setattr(sys, "argv", ["run.py", "--stage", "gateb"])
+    with pytest.raises(proc.Stop):
+        run.main()
+    assert ran == []
+    (tmp_path / "go").write_text("x")
+    run.main()
+    assert ran == [("gateb", "cuda")]
+
+
+def test_a_repeat_left_uncompared_by_a_restart_is_still_compared(monkeypatch, sets):
+    seed = cells.repeat_picks("D2g")[0]
+    names = [cells.search_name("D2g-40k", "rand", seed), cells.repeat_name("D2g-40k", seed)]
+    monkeypatch.setattr(search, "jobs", lambda: [("D2g-40k", "rand", seed, n) for n in names])
+    for n, won in zip(names, ({1, 2}, {1, 3})):
+        wj(n, cell_rec(sets, "D2g-40k", "rand", seed, won, "x"))
+    with pytest.raises(proc.Stop) as e:
+        search.run("cuda")
+    assert e.value.code == proc.MISMATCH

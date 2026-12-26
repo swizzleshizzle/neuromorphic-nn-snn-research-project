@@ -1,5 +1,5 @@
 # EXP-092 chain for the desktop (desktop-ma4deik, RX 9070 XT). Stages, in spec order: check ->
-# gatem (Michael's memory test, recorded) -> gateb (10 cube-table builds) -> tests -> gatee ->
+# inputs (every file against the manifest) -> gatem (Michael's memory test, recorded) -> gateb (10 cube-table builds) -> tests -> gatee ->
 # gatec (handover) -> gated (repeatability) -> preflight -> train (every leg twice) -> search.
 # Re-runnable from the top: finished records are skipped and training continues from the last
 # matched leg. The verdict is computed on the VPS (finish092.sh), never here.
@@ -27,7 +27,7 @@ $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("yyyy-MM
 Set-Content -Path $bootFile -Value $boot
 Say "chain start at $(git rev-parse --short HEAD), boot $boot"
 if (-not (Test-Path "$base\go092.txt")) { Say "STOP: no go file; Michael has not said go"; exit 1 }
-foreach ($s in @("check","gatem","gateb","tests","gatee","gatec","gated","preflight","train","search")) {
+foreach ($s in @("check","inputs","gatem","gateb","tests","gatee","gatec","gated","preflight","train","search")) {
     if (Test-Path $pause) { Say "PAUSED before stage $s"; exit 0 }
     Say "stage $s"
     $stageLog = Join-Path $repo ("$exp\stage_" + $s + ".log")
@@ -37,16 +37,23 @@ foreach ($s in @("check","gatem","gateb","tests","gatee","gatec","gated","prefli
         $gpu = & $py -c "import torch, sys; sys.stdout.write(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
         if ($gpu -notmatch "9070") { Say "STOP: the GPU is $gpu, expected the RX 9070 XT"; exit 1 }
         $dirty = git status --porcelain --untracked-files=no
+        if ($LASTEXITCODE -ne 0) { Say "STOP: git status failed (exit $LASTEXITCODE)"; exit 1 }
         if ($dirty) { Say "STOP: tracked files differ from the commit: $dirty"; exit 1 }
         $dimms = @(Get-CimInstance Win32_PhysicalMemory)
         foreach ($d in $dimms) { Say ("memory " + $d.DeviceLocator + " " + $d.BankLabel + " " + $d.ConfiguredClockSpeed + " SN " + $d.SerialNumber) }
         if ($dimms.Count -ne 2) { Say "STOP: $($dimms.Count) memory sticks installed, expected the tested pair only"; exit 1 }
+        $m = "$repo\$exp\gatem.json"
+        if (-not (Test-Path $m)) { Say "STOP: no memory test recorded (gatem.json)"; exit 1 }
+        $tested = (@((Get-Content $m -Raw | ConvertFrom-Json).sticks) | Sort-Object) -join "; "
+        $here = (@($dimms | ForEach-Object { $_.DeviceLocator.Trim() + " " + $_.SerialNumber.Trim() }) | Sort-Object) -join "; "
+        if ($tested -ne $here) { Say "STOP: installed sticks ($here) are not the tested pair ($tested)"; exit 1 }
         if (@($dimms | Where-Object { $_.ConfiguredClockSpeed -ne 2133 }).Count -gt 0) { Say "STOP: memory is not at 2133, the tested speed"; exit 1 }
         continue
     }
     if ($s -eq "tests") {
-        # The CPU golden pins are bit-exact for the VPS only (EXP-084).
-        & $py -m pytest tests/training/test_device_port.py tests/experiments/test_exp092.py tests/experiments/test_exp092_verdict.py -q -m "not slow" -k "not cpu_matches_golden" *>&1 | Tee-Object -FilePath $stageLog -Append | Out-Null
+        # The CPU golden pins are bit-exact for the VPS only (EXP-084), and the search
+        # test compares with laptop CPU outcomes; Gate E covers that here with its tolerance.
+        & $py -m pytest tests/training/test_device_port.py tests/experiments/test_exp092.py tests/experiments/test_exp092_verdict.py -q -m "not slow" -k "not cpu_matches_golden and not exp088s_own_code" *>&1 | Tee-Object -FilePath $stageLog -Append | Out-Null
         $code = $LASTEXITCODE
         if ($code -ne 0) { Say "STOP: tests failed on the desktop (exit $code)"; exit 1 }
         continue

@@ -43,6 +43,8 @@ def gate_m_bad(rec) -> list[str]:
         bad.append(f"fewer than {cells.MEM_PASSES} passes")
     if rec.get("pair") not in ("A1+B1", "A2+B2"):
         bad.append("no stick pair named")
+    if len(set(rec.get("sticks") or [])) != 2:
+        bad.append("the two tested sticks are not named (sticks: slot and serial number)")
     if rec.get("speed") != cells.MEM_SPEED:
         bad.append(f"memory not at {cells.MEM_SPEED}")
     return bad

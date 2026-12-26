@@ -6,8 +6,11 @@ also needs a yes first.
 
 1. **Memory test (Michael):** MemTest86, 4 passes, 2133: A1+B1 alone, then A2+B2 alone. Both pass:
    leave A2+B2 in. Write the result to `gatem.json` here, for example
-   `{"pass": true, "errors": 0, "passes": 4, "pair": "A2+B2", "speed": 2133, "photos": "where they are"}`,
-   and commit it. Neither passes: the laptop fallback (spec section 9), which is not built yet.
+   `{"pass": true, "errors": 0, "passes": 4, "pair": "A2+B2", "speed": 2133,
+   "sticks": ["SLOT SERIAL", "SLOT SERIAL"], "photos": "where they are"}`,
+   and commit it. Fill `sticks` with the passing pair installed, one entry per stick, from
+   `Get-CimInstance Win32_PhysicalMemory` (`DeviceLocator`, a space, `SerialNumber`); check there that
+   `ConfiguredClockSpeed` reads exactly 2133, which the chain requires. Neither passes: the laptop fallback (spec section 9), which is not built yet.
 2. **Laptop, about 30 minutes, plugged in:** pull this commit, run `prepare.py`, copy
    `outputs/inputs/` to the same folder on the VPS.
 3. **VPS:** check the load first. Run `walks.py` (about 95 s per seed, 19 minutes), then `manifest.py`. Commit
@@ -19,7 +22,8 @@ also needs a yes first.
    `/root/scratch/exp092/done` only after a stop has been dealt with.
 6. **Pause and resume:** `pause092.ps1`, `resume092.ps1`.
 7. **A stop is never retried without Michael.** MISMATCH and GATE FAILED mean the laptop. CRASH and a
-   dirty restart mean wait. ASK is a question for them. After a MISMATCH, copy `outputs/MISMATCH.json`
+   dirty restart mean wait; `launch092.ps1` then refuses until `D:\gpu083\crash_ok092.txt` exists,
+   created only when Michael has decided to continue. ASK is a question for them. After a MISMATCH, copy `outputs/MISMATCH.json`
    here too: `aggregate.py` then prints the VOID verdict.
 8. **Verdict:** `finish092.sh` runs on the VPS by itself when the chain is done.
 

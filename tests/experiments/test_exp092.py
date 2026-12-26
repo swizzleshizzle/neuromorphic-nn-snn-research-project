@@ -571,9 +571,8 @@ def test_a_gpu_process_refuses_to_run_without_the_deterministic_settings(monkeyp
     assert all(seen[k] == v for k, v in proc.GPU_ENV.items())
 
 
-def test_a_copy_damaged_while_paused_starts_its_leg_again(world, monkeypatch, pause_path):
-    """Its update number still matches, so only the content hash can refuse to continue from it.
-    Continuing would fail the twin check and discard a healthy run."""
+def _pause_first_copy(monkeypatch, pause_path):
+    """Pause copy a of the first leg at its first checkpoint; return its folder."""
     real, n = inputs.ckpt_hashes, [0]
 
     def hashes(ck):
@@ -582,14 +581,63 @@ def test_a_copy_damaged_while_paused_starts_its_leg_again(world, monkeypatch, pa
             if n[0] == 1:
                 pause_path.write_text("x")
         return real(ck)
-    monkeypatch.setattr(inputs, "ckpt_hashes", hashes)
-    with pytest.raises(proc.Stop):
-        twin.run("cpu")
-    p = cells.twin_dir("D2g", SEED, 7) / "a" / "ck" / "jt.pt"
-    sd = torch.load(p)
-    sd["head.0.bias"].view(torch.int32)[0] ^= 1
-    torch.save(sd, p)
+    with monkeypatch.context() as m:
+        m.setattr(inputs, "ckpt_hashes", hashes)
+        with pytest.raises(proc.Stop) as e:
+            twin.run("cpu")
+    assert e.value.code == proc.PAUSED
     pause_path.unlink()
+    return cells.twin_dir("D2g", SEED, 7) / "a"
+
+
+def _flip_jt(ck):
+    sd = torch.load(ck / "jt.pt")
+    sd["head.0.bias"].view(torch.int32)[0] ^= 1
+    torch.save(sd, ck / "jt.pt")
+
+
+def test_a_copy_that_changed_during_a_clean_pause_is_a_mismatch(world, monkeypatch, pause_path):
+    """Retraining it would hide exactly the corruption this run looks for (spec section 5)."""
+    _flip_jt(_pause_first_copy(monkeypatch, pause_path) / "ck")
+    with pytest.raises(proc.Stop) as e:
+        twin.run("cpu")
+    assert e.value.code == proc.MISMATCH and proc.latch_path().exists()
+
+
+def test_a_finished_copy_that_changed_is_a_mismatch(world, monkeypatch):
+    """Copy a waits on disk while copy b trains, possibly across a pause."""
+    real = twin.start_copy
+
+    def one(arm, seed, d, h, work, *a):
+        if work.name == "b":
+            raise Killed
+        real(arm, seed, d, h, work, *a)
+    with monkeypatch.context() as m:
+        m.setattr(twin, "start_copy", one)
+        with pytest.raises(Killed):
+            twin.run("cpu")
+    _flip_jt(cells.twin_dir("D2g", SEED, 7) / "a" / "ck")
+    with pytest.raises(proc.Stop) as e:
+        twin.run("cpu")
+    assert e.value.code == proc.MISMATCH
+
+
+def test_a_copy_torn_by_a_kill_starts_its_leg_again(world, monkeypatch, pause_path):
+    """Killed while writing a checkpoint: new files beside the old state.json, whose update number
+    still matches the log, so only the content hash can refuse to continue from it."""
+    work = _pause_first_copy(monkeypatch, pause_path)
+    log = json.loads((work / "log.json").read_text())
+    assert log.pop("paused") is True
+    proc.write_json(work / "log.json", log)
+    _flip_jt(work / "ck")
     twin.run("cpu")
-    assert real(cells.arm_dir("D2g", SEED)) == straight("D2g", world)
+    assert inputs.ckpt_hashes(cells.arm_dir("D2g", SEED)) == straight("D2g", world)
     assert next(r for r in legs_done("D2g") if r["end"] == 7)["restarts"] == [1, 0]
+
+
+def test_a_resumed_copy_drops_its_pause_mark(world, monkeypatch, pause_path):
+    """Kept, a later kill would read as corruption and discard a healthy run."""
+    work = _pause_first_copy(monkeypatch, pause_path)
+    start = json.loads((cells.OUT / cells.gatec_name(SEED)).read_text())["hash"]
+    assert "paused" not in leg._open(work, cells.handover_dir(SEED), start, START)
+    assert "paused" not in json.loads((work / "log.json").read_text())

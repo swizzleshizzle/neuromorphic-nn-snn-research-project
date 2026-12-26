@@ -150,11 +150,13 @@ def spawn_cell(judge, kind, seed, device, name) -> dict:
 def run(device) -> None:
     todo = jobs()
     for i, (judge, kind, seed, name) in enumerate(todo, 1):
-        if (Path(cells.OUT) / name).exists():
-            continue
+        done = (Path(cells.OUT) / name).exists()
+        if done and not name.startswith("exp092_H_"):
+            continue  # an existing repeat is still compared: a restart may have skipped that
         r = spawn_cell(judge, kind, seed, device, name)
-        print(f"  {i}/{len(todo)} {judge} {kind} s{seed} solved {r['solved']}/{r['n']} "
-              f"wall {r['wall_s']} s", flush=True)
+        if not done:
+            print(f"  {i}/{len(todo)} {judge} {kind} s{seed} solved {r['solved']}/{r['n']} "
+                  f"wall {r['wall_s']} s", flush=True)
         if name.startswith("exp092_H_"):
             first = json.loads((Path(cells.OUT) / cells.search_name(judge, kind, seed)).read_text())
             bad = differences(first, r)

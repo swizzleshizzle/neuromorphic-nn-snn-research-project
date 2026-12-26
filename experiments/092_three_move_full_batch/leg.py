@@ -6,8 +6,9 @@ network, optimizer and both random states, plus the hash of every cube trained o
 checkpoint. Before exiting it checks the inputs and the start again. twin.py compares two copies.
 
 Pause: at a checkpoint that is not the leg's last, the stop file ends the process with code 3; a
-relaunch continues from that checkpoint. A copy whose files and log disagree (killed between the
-two) starts again from the leg's start, and the log says so; the twin comparison still guards it.
+relaunch continues from that checkpoint. A copy killed between its files and its log starts again
+from the leg's start, and the log says so; the twin comparison still guards it. But files that
+changed after a clean pause or after the copy was done are corruption: a mismatch, never a retry.
 
 `--record` instead writes the arm's final training record (margin, drift) from its matched judge.
 """
@@ -62,8 +63,13 @@ def _open(work, start_dir, start_hash, start) -> dict:
             log = json.loads(path.read_text())
         except ValueError:
             pass
-    if log and log["start_hash"] == start_hash and _resumable(work, log):
-        return log
+    if log and log["start_hash"] == start_hash:
+        if _resumable(work, log):
+            if log.pop("paused", False):
+                proc.write_json(path, log)  # from here on a kill may tear the files again
+            return log
+        if log.get("paused") or log["done"]:
+            raise inputs.InputMismatch(f"{work} changed on disk after it was safely stored")
     restarts = (log or {}).get("restarts", 0) + int(work.exists())
     shutil.rmtree(work, ignore_errors=True)
     ck.mkdir(parents=True)
@@ -108,7 +114,8 @@ def run_copy(arm, seed, start_dir, start_hash, work, start, end, device) -> dict
         log["wall_s"] += time.time() - mark[0]  # over every session of a paused copy
         mark[0] = time.time()
         proc.write_json(work / "log.json", log)
-        if n < end:
+        if n < end and cells.pause_file().exists():
+            proc.write_json(work / "log.json", {**log, "paused": True})
             proc.check_pause()
 
     vi.train_judge(
