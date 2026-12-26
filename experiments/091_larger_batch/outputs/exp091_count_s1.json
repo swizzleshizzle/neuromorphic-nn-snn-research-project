@@ -1,0 +1,10 @@
+{
+ "batch": 444,
+ "end_matches_d444": true,
+ "end_update": 40000,
+ "git_commit": "005221518bd109178489d6b79c15a2288c5816d1",
+ "n_distinct": 1565083,
+ "n_drawn": 3552000,
+ "seed": 1,
+ "start_update": 32000
+}

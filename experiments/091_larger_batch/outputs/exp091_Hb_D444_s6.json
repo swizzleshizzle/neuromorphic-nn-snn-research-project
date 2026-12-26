@@ -1,0 +1,8 @@
+{
+ "arm": "D444",
+ "device": "cpu",
+ "equal": true,
+ "git_commit": "005221518bd109178489d6b79c15a2288c5816d1",
+ "mismatched": [],
+ "seed": 6
+}
