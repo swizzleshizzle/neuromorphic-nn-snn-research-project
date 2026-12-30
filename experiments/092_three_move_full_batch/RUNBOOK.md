@@ -23,8 +23,8 @@ also needs a yes first.
 6. **Pause and resume:** `pause092.ps1`, `resume092.ps1`.
    **Agent hours (Michael, 2026-12-30, on the admin page, relayed by the Project Manager):** the run
    pauses outside the desktop's agent hours, Mon-Fri 9 AM to 5 PM ET at the time of writing. Request
-   the pause at 4:30 PM, because a search cell can take about 30 minutes to end; training stops in
-   about 2. Resume after 9 AM on the next weekday. Nothing does this automatically yet: arrange it
+   the pause at about 4:20 PM: a search cell can take about 30 minutes to end, and copying and
+   checking need time after that; training stops in about 2. Measured stop times replace this. Resume after 9 AM on the next weekday. Nothing does this automatically yet: arrange it
    before the first start. These hours are not a go; steps 1 and 4 still apply.
 7. **A stop is never retried without Michael.** MISMATCH and GATE FAILED mean the laptop. CRASH and a
    dirty restart mean wait; `launch092.ps1` then refuses until `D:\gpu083\crash_ok092.txt` exists,
@@ -48,6 +48,10 @@ accepts only the RX 9070 XT, and the aggregator refuses records from any other G
   one machine, so each paired difference is within one machine. A seed is about 4.5 h on the
   desktop (estimate). At 5 PM a started seed waits for the next window, and seeds not yet started
   can run elsewhere.
-- **Needed first:** a dated spec amendment that Michael approves before any result exists, with the
+- **A speed test elsewhere is not a run.** Keep its records out of this experiment's `outputs/`:
+  `run.py` stops on records from another commit, and `aggregate.py` refuses the whole result if one
+  record comes from another commit, torch version or GPU.
+- **Needed first, also for running all of it on another GPU:** a dated spec amendment that Michael approves before any result exists, with the
   rule that assigns seeds to machines; a chain for Linux and NVIDIA; Gates E and D and the pre-flight
-  passed on each machine; an aggregator that checks one machine per seed.
+  passed on each machine; an aggregator whose GPU
+  rule fits the plan (the new card, or one machine per seed). Ask Michael for these as one question.
