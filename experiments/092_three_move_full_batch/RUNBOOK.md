@@ -21,6 +21,11 @@ also needs a yes first.
 5. **Watch:** run `watch092.sh` in the background on the VPS and re-arm it on exit 5. Clear
    `/root/scratch/exp092/done` only after a stop has been dealt with.
 6. **Pause and resume:** `pause092.ps1`, `resume092.ps1`.
+   **Agent hours (Michael, 2026-12-30, on the admin page, relayed by the Project Manager):** the run
+   pauses outside the desktop's agent hours, Mon-Fri 9 AM to 5 PM ET at the time of writing. Request
+   the pause at 4:30 PM, because a search cell can take about 30 minutes to end; training stops in
+   about 2. Resume after 9 AM on the next weekday. Nothing does this automatically yet: arrange it
+   before the first start. These hours are not a go; steps 1 and 4 still apply.
 7. **A stop is never retried without Michael.** MISMATCH and GATE FAILED mean the laptop. CRASH and a
    dirty restart mean wait; `launch092.ps1` then refuses until `D:\gpu083\crash_ok092.txt` exists,
    created only when Michael has decided to continue. ASK is a question for them. After a MISMATCH, copy `outputs/MISMATCH.json`
@@ -28,3 +33,21 @@ also needs a yes first.
 8. **Verdict:** `finish092.sh` runs on the VPS by itself when the chain is done.
 
 One commit covers every desktop record, so do not pull there between launches.
+
+## Moving to another machine
+
+Michael also wants the run "ready to satchel over to another device by the time the agent hours
+window closes" (same decision). **Not built, and the current plan does not allow it:** the chain
+accepts only the RX 9070 XT, and the aggregator refuses records from any other GPU.
+
+- **Never mid-leg.** Both copies of a leg must match bit for bit, which different GPUs are not
+  expected to do.
+- **Not leg by leg either.** The checkpoint could be loaded elsewhere, but a judge would then be
+  trained partly on each machine, and the two arms could get different mixes.
+- **Whole seeds can be split.** Both arms of a seed, with all their training and searches, stay on
+  one machine, so each paired difference is within one machine. A seed is about 4.5 h on the
+  desktop (estimate). At 5 PM a started seed waits for the next window, and seeds not yet started
+  can run elsewhere.
+- **Needed first:** a dated spec amendment that Michael approves before any result exists, with the
+  rule that assigns seeds to machines; a chain for Linux and NVIDIA; Gates E and D and the pre-flight
+  passed on each machine; an aggregator that checks one machine per seed.
